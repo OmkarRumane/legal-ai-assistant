@@ -1,15 +1,3 @@
-"""
-Initialize FAISS Vector Store for AI Legal Assistant
-
-This script:
-- Creates vector store directory
-- Initializes FAISS index
-- Optionally preloads documents
-
-Run:
-    uv run python scripts/init_vector_store.py
-"""
-
 import sys
 from pathlib import Path
 import os
@@ -21,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from apps.api.db.vector_store import VectorStore
 
 VECTOR_DB_PATH = "./data/vector_db"
-
 
 def init_vector_store():
     os.makedirs(VECTOR_DB_PATH, exist_ok=True)
