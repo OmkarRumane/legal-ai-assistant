@@ -66,7 +66,7 @@ if data:
         "upload is first rebuilt as a plain Word document."
     )
     if st.button("Create redlined Word file"):
-        created = create_redline(data["document_id"])
+        created = create_redline(data["document_id"], data["generated_at"])
         if created:
             st.session_state["redline"] = (data["document_id"], *created)
 

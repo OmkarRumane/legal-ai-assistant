@@ -80,3 +80,62 @@ def find_upload(document_id: str) -> Optional[str]:
         if stem == document_id:
             return os.path.join(UPLOAD_DIR, name)
     return None
+
+
+class RedlineNotFoundError(LookupError):
+    pass
+
+
+def _redline_info_path(document_id: str) -> str:
+    return _path_for(document_id).removesuffix(".json") + ".redline.json"
+
+
+def _atomic_write(path: str, data, binary: bool) -> None:
+    os.makedirs(PROCESSED_DIR, exist_ok=True)
+    kwargs = {"mode": "wb"} if binary else {"mode": "w", "encoding": "utf-8"}
+    with tempfile.NamedTemporaryFile(
+        dir=PROCESSED_DIR, suffix=".tmp", delete=False, **kwargs
+    ) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, path)
+
+
+def save_redline(document_id: str, content: bytes, info: dict[str, Any]) -> None:
+    """Keep the latest redline for download.
+
+    The .docx gets a new unique name on every build and the small info file (stats + that
+    name) is replaced last, atomically. A reader therefore always sees a matching pair."""
+    info_path = _redline_info_path(document_id)
+    previous = None
+    if os.path.exists(info_path):
+        try:
+            with open(info_path, encoding="utf-8") as f:
+                previous = json.load(f).get("content_file")
+        except (OSError, ValueError):
+            previous = None
+    content_file = f"{document_id}.redline-{uuid.uuid4().hex[:12]}.docx"
+    _atomic_write(os.path.join(PROCESSED_DIR, content_file), content, binary=True)
+    _atomic_write(
+        info_path, json.dumps({**info, "content_file": content_file}, default=str), binary=False
+    )
+    if previous and previous != content_file and os.path.basename(previous) == previous:
+        try:
+            os.remove(os.path.join(PROCESSED_DIR, previous))
+        except OSError:
+            pass
+
+
+def load_redline(document_id: str) -> tuple[bytes, dict[str, Any]]:
+    """Return (docx bytes, info). Raises RedlineNotFoundError if missing or unreadable."""
+    try:
+        with open(_redline_info_path(document_id), encoding="utf-8") as f:
+            info = json.load(f)
+        content_file = info["content_file"]
+        if os.path.basename(content_file) != content_file:
+            raise ValueError("bad content file name")
+        with open(os.path.join(PROCESSED_DIR, content_file), "rb") as f:
+            return f.read(), info
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RedlineNotFoundError(
+            f"No redline has been created for document {document_id}"
+        ) from exc

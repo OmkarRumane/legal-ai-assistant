@@ -26,12 +26,15 @@ relative to the working directory. `python apps/api/main.py` from inside `apps/a
 POST /documents/upload → DocumentService → loader (pdf/docx/xlsx) → EmbeddingService
                        → chunk_legal_text → VectorStore (FAISS, data/vector_db)
                        → metadata_store.save_document (full text, data/processed/<id>.json)
-POST /analysis/documents/{id} → ContractReviewService → LangGraph pipeline (ai/pipeline/graph.py):
+POST /analysis/documents/{id}/jobs → background job (services/jobs.py); poll GET /jobs/{job_id} for
+                       progress, then GET /analysis/documents/{id} for the saved result
+POST /analysis/documents/{id} → (same work, blocking) ContractReviewService → LangGraph pipeline (ai/pipeline/graph.py):
                        extract_clauses → classify (type, parties, governing law)
                        → risk | obligation | compliance review (parallel, every clause, Pydantic output)
                          + missing_clauses + playbook_review → verify (drop findings whose quote isn't in the text)
                        → summarize (executive summary from verified findings only)
-POST /redlines/documents/{id} → RedlineService: latest saved review → RedlineDrafter (LLM edits per clause,
+POST /redlines/documents/{id}/jobs → background job; then GET /redlines/documents/{id} downloads the .docx
+POST /redlines/documents/{id} → (blocking) RedlineService: latest saved review → RedlineDrafter (LLM edits per clause,
                        anchored + verified) → utils/docx_redline (tracked changes + comments) → .docx
 GET/PUT/DELETE /playbook → view, save or reset the company playbook (standard + fallback positions)
 POST /analysis/        → (legacy, question-based) AnalysisService → agents on top-k chunks → Groq
@@ -42,7 +45,7 @@ POST /reports/generate → ReportService → AnalysisService + executive summary
 | Path | What lives there |
 |---|---|
 | `apps/api/api/v1/routes/` | HTTP routes only. Keep them thin and call services |
-| `apps/api/services/` | Business logic |
+| `apps/api/services/` | Business logic; `jobs.py` runs slow work in a background thread pool with progress (in memory: lost on restart, results are on disk) |
 | `apps/api/ai/pipeline/` | Agent pipeline: `graph.py` (LangGraph), `review_agent.py`, `contract_steps.py` (classifier, missing clauses, summary), `playbook_reviewer.py`, `redline_drafter.py`, `verifier.py` |
 | `apps/api/ai/agents/` | Legacy question-based agents, subclassing `BaseLegalAgent` |
 | `apps/api/ai/prompts/` | Prompt templates, one module per agent |
@@ -77,12 +80,14 @@ The main session plans and decides. Delegate to sub-agents in `.claude/agents/`:
 ## Known gaps / roadmap
 Done: clause-by-clause pipeline with structured output, citation verifier, classifier,
 missing-clause detection, Indian-law compliance checks, playbook checks and executive summary
-(`/analysis/documents/{id}`); redlined Word file with tracked changes (`/redlines/documents/{id}`).
+(`/analysis/documents/{id}`); redlined Word file with tracked changes (`/redlines/documents/{id}`);
+both run as background jobs with live progress in the UI.
 1. Legacy `/analysis/` and `/reports/generate` still use top-k retrieval over ALL documents and
    unparsed text. Move reports onto `ContractAnalysis` and retire the legacy agents.
 2. Legacy agents rebuild vector stores and embedding models per request. Cache or remove them.
 3. Next: contract-type-specific checklists, multiple named playbooks, keeping run-level
    formatting when redlining a paragraph (currently simplified to the first run's format).
-4. Run the pipeline as a background job with progress; long contracts take a while.
+4. Jobs are in-process and in-memory: fine for one local API process; a multi-worker
+   deployment needs a shared queue (e.g. Redis + RQ/Celery).
 5. Empty stubs: `core/security.py`, `models/query.py`,
    `ui/components/documents_viewer.py`.

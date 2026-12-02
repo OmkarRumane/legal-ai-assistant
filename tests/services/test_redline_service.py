@@ -23,8 +23,14 @@ class FakeDrafter:
     def __init__(self):
         self.seen = None
 
-    def plan(self, analysis, clauses, profile):
+    @staticmethod
+    def count_steps(analysis, clauses):
+        return 1
+
+    def plan(self, analysis, clauses, profile, progress=None):
         self.seen = ([c.clause_id for c in clauses], profile)
+        if progress:
+            progress("Drafted changes for 1. Liability")
         return RedlinePlan(
             edits=[
                 PlannedEdit(
@@ -71,9 +77,19 @@ def test_pdf_upload_is_rebuilt_and_redlined(stored):
     doc_id, _ = stored
     drafter = FakeDrafter()
 
-    content, filename, stats = RedlineService(drafter).build(doc_id)
+    steps = []
+    content, filename, stats = RedlineService(drafter).build(
+        doc_id, lambda step, fraction: steps.append((step, fraction))
+    )
 
     assert filename == "msa_redline.docx"
+    assert steps == [
+        ("Drafted changes for 1. Liability", 0.5),
+        ("Wrote the redlined Word file", 0.99),
+    ]
+    # saved for later download
+    latest_content, info = RedlineService.latest(doc_id)
+    assert (latest_content, info.filename, info.stats) == (content, filename, stats)
     assert drafter.seen == (["C1", "C2"], "Unknown")
     assert revisions(content, "w:del") == ["The Vendor's liability is unlimited."]
     assert revisions(content, "w:ins")[0] == "Liability is capped at 12 months' fees."
@@ -114,3 +130,23 @@ def test_review_saved_by_an_older_version_asks_for_a_new_review(stored):
     save_analysis(doc_id, '{"document_id": "x"}')  # missing required fields
     with pytest.raises(AnalysisNotFoundError, match="older version"):
         RedlineService(FakeDrafter()).build(doc_id)
+
+
+def test_latest_without_a_redline(stored):
+    from apps.api.db.metadata_store import RedlineNotFoundError
+
+    doc_id, _ = stored
+    with pytest.raises(RedlineNotFoundError):
+        RedlineService.latest(doc_id)
+
+
+def test_redline_refused_if_the_review_changed(stored):
+    from datetime import datetime, timezone
+
+    from apps.api.services.redline_service import ReviewChangedError
+
+    doc_id, _ = stored
+    with pytest.raises(ReviewChangedError):
+        RedlineService(FakeDrafter()).build(
+            doc_id, expected_review_at=datetime(2020, 1, 1, tzinfo=timezone.utc)
+        )

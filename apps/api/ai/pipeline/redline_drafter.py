@@ -8,7 +8,7 @@ clause, otherwise it is skipped, so the Word file never gets a change it can't a
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Callable, Optional
 
 from loguru import logger
 
@@ -199,7 +199,14 @@ class RedlineDrafter:
                 f"redline: new clauses could not be drafted ({type(exc).__name__}); used suggested wording"
             ]
 
-    def plan(self, analysis: ContractAnalysis, clauses: list[Clause], profile: str) -> RedlinePlan:
+    def plan(
+        self,
+        analysis: ContractAnalysis,
+        clauses: list[Clause],
+        profile: str,
+        progress: Optional[Callable[[str], None]] = None,
+    ) -> RedlinePlan:
+        """progress(message) is called as each clause (and the new-clause step) is drafted."""
         by_clause, missing = collect_issues(analysis)
         clause_by_id = {c.clause_id: c for c in clauses}
         order = {c.clause_id: i for i, c in enumerate(clauses)}
@@ -228,13 +235,25 @@ class RedlineDrafter:
                 return [], [], f"redline: clause {cid} could not be drafted ({type(exc).__name__})"
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
-            for edits, skipped, error in pool.map(work, chosen):
+            for cid, (edits, skipped, error) in zip(chosen, pool.map(work, chosen), strict=True):
                 plan.edits.extend(edits)
                 plan.skipped.extend(skipped)
                 if error:
                     plan.errors.append(error)
+                if progress:
+                    progress(f"Drafted changes for {clause_by_id[cid].heading[:60]}")
 
         if missing:
             plan.additions, errors = self._draft_new_clauses(missing, profile)
             plan.errors.extend(errors)
+            if progress:
+                progress(f"Drafted {len(plan.additions)} missing clauses")
         return plan
+
+    @staticmethod
+    def count_steps(analysis: ContractAnalysis, clauses: list[Clause]) -> int:
+        """How many progress messages plan() will send (for a progress bar)."""
+        by_clause, missing = collect_issues(analysis)
+        ids = {c.clause_id for c in clauses}
+        known = sum(1 for cid in by_clause if cid in ids)
+        return min(known, MAX_CLAUSES) + (1 if missing else 0)

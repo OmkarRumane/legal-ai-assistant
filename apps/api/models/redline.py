@@ -1,5 +1,7 @@
 """Models for redline drafting (LLM outputs and the plan applied to the Word file)."""
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -55,3 +57,11 @@ class RedlineStats(BaseModel):
     not_placed: int
     skipped: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+
+
+class RedlineDownload(BaseModel):
+    """Saved alongside the latest redline .docx."""
+
+    filename: str
+    stats: RedlineStats
+    review_generated_at: datetime = Field(description="Which review the redline was built from")

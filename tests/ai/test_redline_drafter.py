@@ -234,3 +234,23 @@ def test_new_clauses_drafted_and_fallback_on_failure():
     assert plan.errors == [
         "redline: new clauses could not be drafted (ValueError); used suggested wording"
     ]
+
+
+def test_progress_is_reported_per_clause_and_for_new_clauses():
+    missing = [
+        MissingClause(
+            clause_name="Notices", importance="High", why_it_matters="w", suggested_wording="n"
+        )
+    ]
+    drafter, _, _ = make_drafter({"C1": ClauseEdits(), "C3": ClauseEdits()}, NewClauses())
+    review = analysis(risks=[risk("C1", "High"), risk("C3", "Medium")], missing=missing)
+    messages = []
+
+    drafter.plan(review, CLAUSES, "Unknown", messages.append)
+
+    assert RedlineDrafter.count_steps(review, CLAUSES) == 3
+    assert messages == [
+        "Drafted changes for 1. Liability",
+        "Drafted changes for 3. Fees",
+        "Drafted 0 missing clauses",
+    ]

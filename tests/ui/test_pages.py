@@ -81,6 +81,81 @@ ANALYSIS = {
 }
 
 
+class FakeAPI:
+    """Answers the UI's HTTP calls: start job -> job running -> job done -> fetch result."""
+
+    def __init__(
+        self, analysis=None, redline=None, fail_job=None, start_status=202, start_body=None
+    ):
+        self.analysis = analysis or ANALYSIS
+        self.redline = redline
+        self.fail_job = fail_job
+        self.start_status = start_status
+        self.start_body = start_body
+        self.calls: list[tuple[str, str]] = []
+        self.polls = 0
+
+    @staticmethod
+    def response(status=200, body=None, content=b"", headers=None):
+        r = MagicMock(status_code=status, content=content, text=str(body))
+        r.json.return_value = body
+        r.headers = headers or {}
+        return r
+
+    def job(self, status, progress=0.5, steps=None, error=None):
+        return {
+            "job_id": "job-1",
+            "kind": "review",
+            "document_id": DOC_ID,
+            "status": status,
+            "progress": progress,
+            "step": (steps or ["Queued"])[-1],
+            "steps_done": steps or [],
+            "error": error,
+            "created_at": "2026-12-02T18:00:00Z",
+            "updated_at": "2026-12-02T18:00:00Z",
+        }
+
+    def __call__(self, method, url, **kwargs):
+        path = url.split("/api/v1", 1)[1]
+        self.calls.append((method, path))
+        if method == "POST" and path.endswith("/jobs"):
+            return self.response(self.start_status, self.start_body or self.job("queued", 0.0))
+        if method == "GET" and path.startswith("/jobs/"):
+            self.polls += 1
+            if self.polls == 1:
+                return self.response(
+                    200, self.job("running", 0.4, ["Split the contract into clauses"])
+                )
+            if self.fail_job:
+                return self.response(200, self.job("failed", 0.4, error=self.fail_job))
+            return self.response(
+                200, self.job("done", 1.0, ["Split the contract into clauses", "Risk review"])
+            )
+        if method == "GET" and path.startswith("/analysis/documents/"):
+            return self.response(200, self.analysis)
+        if method == "GET" and path.startswith("/redlines/documents/"):
+            content, stats, review_at = self.redline
+            headers = {"X-Redline-Stats": stats, "X-Review-Generated-At": review_at}
+            return self.response(200, None, content=content, headers=headers)
+        raise AssertionError(f"unexpected call {method} {path}")
+
+
+@pytest.fixture(autouse=True)
+def no_polling_delay(monkeypatch):
+    monkeypatch.setenv("UI_POLL_SECONDS", "0")
+
+
+def run_page(page: str, api, *buttons: str) -> AppTest:
+    with patch("requests.request", side_effect=api):
+        app = AppTest.from_file(str(UI_DIR / "pages" / page), default_timeout=30)
+        app.session_state["last_document_id"] = DOC_ID
+        app.run()
+        for label in buttons:
+            next(b for b in app.button if b.label == label).click().run()
+    return app
+
+
 @pytest.fixture(autouse=True)
 def ui_on_path(monkeypatch):
     # `streamlit run apps/ui/app.py` puts apps/ui on sys.path; mirror that for page imports
@@ -93,54 +168,49 @@ def ui_on_path(monkeypatch):
 @pytest.mark.parametrize(
     "page, button", [("analyze.py", "Review whole contract"), ("reports.py", "Generate report")]
 )
-def test_page_runs_review_and_shows_summary(page, button):
-    response = MagicMock(status_code=200)
-    response.json.return_value = ANALYSIS
-    with patch("requests.post", return_value=response) as post:
-        app = AppTest.from_file(str(UI_DIR / "pages" / page), default_timeout=30)
-        app.session_state["last_document_id"] = DOC_ID
-        app.run()
-        next(b for b in app.button if b.label == button).click().run()
+def test_page_runs_review_job_with_progress_and_shows_summary(page, button):
+    api = FakeAPI()
+    app = run_page(page, api, button)
 
     assert not app.exception
-    assert post.call_args.args[0].endswith(f"/analysis/documents/{DOC_ID}")
-    assert "Overall risk: High" in " ".join(m.value for m in app.markdown)
+    assert api.calls == [
+        ("POST", f"/analysis/documents/{DOC_ID}/jobs"),
+        ("GET", "/jobs/job-1"),
+        ("GET", "/jobs/job-1"),
+        ("GET", f"/analysis/documents/{DOC_ID}"),
+    ]
+    text = " ".join(m.value for m in app.markdown)
+    assert "Overall risk: High" in text
+    assert "✓ Risk review" in text  # finished steps are listed
     assert len(app.dataframe) >= 2
 
 
 def test_missing_api_key_shows_clear_error():
-    response = MagicMock(status_code=503)
-    response.json.return_value = {"detail": "GROQ_API_KEY is not set."}
-    with patch("requests.post", return_value=response):
-        app = AppTest.from_file(str(UI_DIR / "pages" / "analyze.py"), default_timeout=30)
-        app.session_state["last_document_id"] = DOC_ID
-        app.run()
-        next(b for b in app.button if b.label == "Review whole contract").click().run()
+    api = FakeAPI(start_status=503, start_body={"detail": "GROQ_API_KEY is not set."})
+    app = run_page("analyze.py", api, "Review whole contract")
+    assert [e.value for e in app.error] == ["GROQ\\_API\\_KEY is not set."]  # escaped Markdown
 
-    assert [e.value for e in app.error] == ["GROQ_API_KEY is not set."]
+
+def test_failed_job_shows_its_error():
+    app = run_page("analyze.py", FakeAPI(fail_job="Groq rate limit"), "Review whole contract")
+    assert not app.exception
+    assert [e.value for e in app.error] == ["Reviewing the contract failed: Groq rate limit"]
 
 
 def test_api_not_running_shows_clear_error():
     import requests
 
-    with patch("requests.post", side_effect=requests.ConnectionError("refused")):
-        app = AppTest.from_file(str(UI_DIR / "pages" / "analyze.py"), default_timeout=30)
-        app.session_state["last_document_id"] = DOC_ID
-        app.run()
-        next(b for b in app.button if b.label == "Review whole contract").click().run()
-
+    app = run_page(
+        "analyze.py",
+        MagicMock(side_effect=requests.ConnectionError("refused")),
+        "Review whole contract",
+    )
     assert not app.exception
     assert "Could not reach the API" in app.error[0].value
 
 
 def test_analyze_page_shows_playbook_results():
-    response = MagicMock(status_code=200)
-    response.json.return_value = ANALYSIS
-    with patch("requests.post", return_value=response):
-        app = AppTest.from_file(str(UI_DIR / "pages" / "analyze.py"), default_timeout=30)
-        app.session_state["last_document_id"] = DOC_ID
-        app.run()
-        next(b for b in app.button if b.label == "Review whole contract").click().run()
+    app = run_page("analyze.py", FakeAPI(), "Review whole contract")
 
     assert "Playbook check: Ours" in " ".join(m.value for m in app.markdown)
     playbook_table = app.dataframe[0].value
@@ -233,24 +303,23 @@ def test_blank_cells_are_not_saved_as_nan():
 
 
 def test_reports_page_creates_redline_download():
-    review = MagicMock(status_code=200)
-    review.json.return_value = ANALYSIS
-    redline = MagicMock(status_code=200, content=b"PK-docx")
-    redline.headers = {
-        "X-Redline-Stats": '{"edits_applied": 3, "clauses_added": 1, "not_placed": 1, '
-        '"skipped": ["C9: x"], "errors": []}'
-    }
-
-    def post(url, **kwargs):
-        return redline if "/redlines/" in url else review
-
-    with patch("requests.post", side_effect=post) as posted:
-        app = AppTest.from_file(str(UI_DIR / "pages" / "reports.py"), default_timeout=30)
-        app.session_state["last_document_id"] = DOC_ID
-        app.run()
-        next(b for b in app.button if b.label == "Generate report").click().run()
-        next(b for b in app.button if b.label == "Create redlined Word file").click().run()
+    stats = (
+        '{"edits_applied": 3, "clauses_added": 1, "not_placed": 1, '
+        '"skipped": ["C9: x"], "skipped_total": 1, "errors": []}'
+    )
+    api = FakeAPI(redline=(b"PK-docx", stats, ANALYSIS["generated_at"]))
+    app = run_page("reports.py", api, "Generate report", "Create redlined Word file")
 
     assert not app.exception
-    assert posted.call_args.args[0].endswith(f"/redlines/documents/{DOC_ID}")
+    assert ("POST", f"/redlines/documents/{DOC_ID}/jobs") in api.calls
+    assert api.calls[-1] == ("GET", f"/redlines/documents/{DOC_ID}")
     assert "3 changes and 1 new clauses drafted." in app.success[-1].value
+
+
+def test_redline_built_from_another_review_is_not_offered():
+    stats = '{"edits_applied": 1, "clauses_added": 0, "not_placed": 0, "skipped": [], "errors": []}'
+    api = FakeAPI(redline=(b"PK-docx", stats, "2020-01-01T00:00:00Z"))
+    app = run_page("reports.py", api, "Generate report", "Create redlined Word file")
+
+    assert "different review" in app.error[-1].value
+    assert not any("changes and" in s.value for s in app.success)
