@@ -79,6 +79,29 @@ def build_markdown_report(data: dict) -> str:
                 ""
             ]
 
+    playbook = data.get("playbook") or []
+    if playbook:
+        status = {
+            "meets": "Meets",
+            "fallback": "Fallback only",
+            "deviates": "Deviates",
+            "not_addressed": "Not addressed",
+            "needs_review": "Needs review",
+        }
+        rows = [{**f, "status": status.get(f["status"], f["status"])} for f in playbook]
+        lines += [f"## Playbook check: {md_escape(data.get('playbook_name') or 'playbook')}", ""]
+        lines += _table(
+            rows,
+            [
+                ("Topic", "topic"),
+                ("Status", "status"),
+                ("Severity", "severity"),
+                ("Clause", "clause_id"),
+                ("Why", "explanation"),
+                ("Suggested change", "suggested_change"),
+            ],
+        )
+
     lines += ["## Risks", ""] + _table(
         data.get("risks", []),
         [

@@ -1,7 +1,12 @@
 import json
 
 import streamlit as st
-from components.analysis_view import run_review, show_profile_and_summary, show_table
+from components.analysis_view import (
+    run_review,
+    show_playbook,
+    show_profile_and_summary,
+    show_table,
+)
 from components.report_markdown import build_markdown_report
 
 st.header("📊 Contract Review Report")
@@ -24,6 +29,7 @@ elif data:
 
 if data:
     show_profile_and_summary(data)
+    show_playbook(data, only_gaps=True)
     show_table(
         "⚠️ Top risks",
         [r for r in data["risks"] if r["risk_level"] in ("High", "Medium")],

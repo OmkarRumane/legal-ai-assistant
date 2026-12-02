@@ -81,3 +81,47 @@ def test_word_hyphenated_across_pdf_lines_matches():
     ]
     kept, _ = verify_findings("risk", [risk("C1", "total liability is unlimited")], pdf)
     assert len(kept) == 1
+
+
+def test_playbook_findings_need_a_real_quote_unless_not_addressed(clauses):
+    from apps.api.ai.pipeline.verifier import verify_playbook_findings
+    from apps.api.models.playbook import PlaybookFinding
+
+    def pf(rule_id, status, excerpt=None, clause_id=None, **kw):
+        return PlaybookFinding(
+            rule_id=rule_id,
+            topic=rule_id.title(),
+            status=status,
+            clause_id=clause_id,
+            excerpt=excerpt,
+            standard_position="s",
+            explanation="e",
+            rule_severity="High",
+            **kw,
+        )
+
+    findings = [
+        pf("cap", "deviates", "liability is unlimited for any loss", "C2"),
+        pf("fm", "not_addressed"),
+        pf("law", "meets"),  # no quote
+        pf("ip", "deviates", "Vendor owns all deliverables forever", "C1"),  # invented
+        pf("renewal", "meets", based_on_absence=True),
+    ]
+    kept, rejected = verify_playbook_findings(findings, clauses)
+
+    # nothing disappears: unverifiable results become needs_review with the rule's severity
+    assert [(f.rule_id, f.status) for f in kept] == [
+        ("cap", "deviates"),
+        ("fm", "not_addressed"),
+        ("law", "needs_review"),
+        ("ip", "needs_review"),
+        ("renewal", "meets"),
+    ]
+    ip = kept[3]
+    assert (ip.severity, ip.excerpt, ip.clause_id) == ("High", None, None)
+    assert "could not be verified" in ip.explanation
+    assert {r.excerpt: r.reason for r in rejected} == {
+        "Law": "'meets' result gave no quote from the contract",
+        "Vendor owns all deliverables forever": "excerpt not found in the contract",
+    }
+    assert all(r.category == "playbook" for r in rejected)

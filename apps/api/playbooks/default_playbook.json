@@ -1,0 +1,119 @@
+{
+  "name": "Standard playbook (customer side, Indian law)",
+  "rules": [
+    {
+      "rule_id": "limitation-of-liability",
+      "topic": "Limitation of liability",
+      "standard_position": "Each party's total liability is capped at the fees paid or payable in the 12 months before the claim. The cap does not apply to fraud, wilful misconduct, breach of confidentiality, data protection breaches or the IP infringement indemnity.",
+      "fallback_position": "A mutual cap of no less than the fees paid or payable in the 6 months before the claim, with the same carve-outs.",
+      "severity_if_violated": "High",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "indemnity",
+      "topic": "Indemnity",
+      "standard_position": "The supplier indemnifies us against third-party claims for IP infringement, breach of data protection law and breach of confidentiality.",
+      "fallback_position": "The supplier indemnifies us against third-party IP infringement claims.",
+      "severity_if_violated": "High",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "termination-for-convenience",
+      "topic": "Termination for convenience",
+      "standard_position": "We can terminate for convenience on 30 days' written notice or less, paying only for work done up to termination.",
+      "fallback_position": "We can terminate for convenience on 90 days' notice or less.",
+      "severity_if_violated": "Medium",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "payment-terms",
+      "topic": "Payment terms",
+      "standard_position": "Payment within 45 days of receiving a correct, undisputed invoice. Disputed amounts can be withheld in good faith. Late-payment interest, if any, is no more than 12% a year, except where the MSMED Act 2006 gives a micro or small enterprise supplier statutory interest (s.16), which cannot be contracted out of.",
+      "fallback_position": "Payment within 60 days, unless the supplier is a micro or small enterprise under the MSMED Act (then within the agreed period, which cannot exceed 45 days from acceptance).",
+      "severity_if_violated": "Medium",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "governing-law",
+      "topic": "Governing law and dispute resolution",
+      "standard_position": "Governed by the laws of India. Disputes go to arbitration seated in India under the Arbitration and Conciliation Act 1996, with a sole arbitrator.",
+      "fallback_position": "Indian law with exclusive jurisdiction of courts in an Indian metro city.",
+      "severity_if_violated": "High",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "confidentiality",
+      "topic": "Confidentiality",
+      "standard_position": "Mutual confidentiality obligations with the usual exclusions, surviving at least 3 years after the contract ends.",
+      "fallback_position": "Mutual obligations surviving at least 2 years after the contract ends.",
+      "severity_if_violated": "Medium",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "ip-ownership",
+      "topic": "Intellectual property in deliverables",
+      "standard_position": "We own all deliverables created for us once paid for, through a written assignment that is worldwide and for the full term of the rights (so the Copyright Act 1957 s.19 defaults of 5 years and India-only do not apply). The supplier keeps its pre-existing IP and grants us a perpetual, royalty-free licence to use it as part of the deliverables.",
+      "fallback_position": "The supplier owns the deliverables but grants us a perpetual, irrevocable, royalty-free licence to use and modify them.",
+      "severity_if_violated": "High",
+      "applies_to": [
+        "services",
+        "development",
+        "software",
+        "consulting",
+        "msa"
+      ],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "data-protection",
+      "topic": "Personal data protection",
+      "standard_position": "Where the supplier processes personal data for us, it acts only on our instructions, keeps reasonable security safeguards in line with the DPDP Act 2023, notifies us of any personal data breach without undue delay and within 24 hours (so we can meet our own reporting deadlines under the DPDP Rules 2025), assists with that reporting, and deletes or returns the data when the contract ends.",
+      "fallback_position": "The same obligations with breach notification within 48 hours at most.",
+      "severity_if_violated": "High",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "auto-renewal",
+      "topic": "Renewal",
+      "standard_position": "No automatic renewal; any renewal needs written agreement from both parties.",
+      "fallback_position": "Automatic renewal only if we can opt out by giving 60 days' notice or less before renewal.",
+      "severity_if_violated": "Low",
+      "applies_to": [],
+      "absence_meets": true
+    },
+    {
+      "rule_id": "restrictive-covenants",
+      "topic": "Non-compete and non-solicitation",
+      "standard_position": "No non-compete obligations on us. Any non-solicitation of employees is mutual and lasts no more than 12 months after the contract ends.",
+      "fallback_position": "A one-way employee non-solicitation on us lasting no more than 12 months.",
+      "severity_if_violated": "Medium",
+      "applies_to": [],
+      "absence_meets": true
+    },
+    {
+      "rule_id": "assignment",
+      "topic": "Assignment and subcontracting",
+      "standard_position": "The supplier cannot assign or subcontract without our prior written consent. We can assign to our group companies.",
+      "fallback_position": "The supplier can subcontract but stays fully responsible for its subcontractors.",
+      "severity_if_violated": "Low",
+      "applies_to": [],
+      "absence_meets": false
+    },
+    {
+      "rule_id": "force-majeure",
+      "topic": "Force majeure",
+      "standard_position": "Mutual force majeure that does not excuse payment obligations, with a right to terminate if the event lasts more than 60 days.",
+      "fallback_position": "Mutual force majeure with a termination right after 90 days.",
+      "severity_if_violated": "Low",
+      "applies_to": [],
+      "absence_meets": false
+    }
+  ]
+}

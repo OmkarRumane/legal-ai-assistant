@@ -203,3 +203,58 @@ def test_classifier_failure_does_not_stop_review(sample_contract):
     assert all(r.seen_profile == "Unknown" for r in reviewers.values())
     assert state["errors"] == ["classifier: step failed (TimeoutError)"]
     assert state["executive_summary"] is None
+
+
+class FakePlaybookReviewer:
+    def __init__(self, findings):
+        self.findings = findings
+        self.seen = None
+
+    def review(self, clauses, profile, profile_text):
+        self.seen = (len(clauses), profile, profile_text)
+        return "Ours", self.findings, ["playbook: rule 'X' could not be checked (TimeoutError)"]
+
+
+def test_playbook_branch_runs_and_is_verified(sample_contract):
+    from apps.api.models.playbook import PlaybookFinding
+
+    def pf(rule_id, status, excerpt=None, clause_id=None):
+        return PlaybookFinding(
+            rule_id=rule_id,
+            topic=rule_id,
+            status=status,
+            clause_id=clause_id,
+            excerpt=excerpt,
+            standard_position="s",
+            explanation="e",
+        )
+
+    playbook = FakePlaybookReviewer(
+        [
+            pf("cap", "deviates", "liability is unlimited for any loss", "C4"),
+            pf("fm", "not_addressed"),
+            pf("ip", "deviates", "the vendor owns all the deliverables", "C2"),  # invented
+        ]
+    )
+    summarizer = FakeSummarizer()
+    reviewers = {k: FakeReviewer(lambda cs: []) for k in ("risk", "obligation", "compliance")}
+
+    state = build_pipeline(reviewers, summarizer=summarizer, playbook_reviewer=playbook).invoke(
+        {"text": sample_contract, "errors": []}
+    )
+
+    assert playbook.seen == (6, None, "Unknown")
+    assert state["playbook_name"] == "Ours"
+    assert [(f.rule_id, f.status) for f in state["playbook"]] == [
+        ("cap", "deviates"),
+        ("fm", "not_addressed"),
+        ("ip", "needs_review"),
+    ]
+    assert [r.category for r in state["rejected"]] == ["playbook"]
+    assert "playbook: rule 'X' could not be checked (TimeoutError)" in state["errors"]
+    # summary is written after verification, so the invented quote reaches it only as needs_review
+    assert [f.status for f in summarizer.seen_state["playbook"]] == [
+        "deviates",
+        "not_addressed",
+        "needs_review",
+    ]
