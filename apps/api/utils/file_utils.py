@@ -9,7 +9,7 @@ def ensure_upload_dir():
     os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
-def save_uploaded_file(file: UploadFile) -> str:
+def save_uploaded_file(file: UploadFile) -> tuple[str, str]:
     ensure_upload_dir()
 
     file_id = str(uuid.uuid4())

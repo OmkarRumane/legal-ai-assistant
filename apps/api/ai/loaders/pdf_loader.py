@@ -6,6 +6,7 @@ def load_pdf_text(file_path: str) -> tuple[str, int]:
     text = ""
 
     for page in reader.pages:
-        text += page.extract_text() + "\n"
+        # extract_text() can return None for image-only pages
+        text += (page.extract_text() or "") + "\n"
 
     return text, len(reader.pages)
