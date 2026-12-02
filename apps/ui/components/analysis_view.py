@@ -1,5 +1,7 @@
 """Streamlit rendering for a ContractAnalysis API response, shared by the Analyze and Reports pages."""
 
+import json
+
 import pandas as pd
 import requests
 import streamlit as st
@@ -38,6 +40,28 @@ def run_review(document_id: str) -> dict | None:
         st.error(detail or "The analysis service is not configured.")
     else:
         st.error(response.text)
+    return None
+
+
+def create_redline(document_id: str) -> tuple[bytes, dict] | None:
+    """Ask the API for a redlined Word file. Returns (docx bytes, stats) or None."""
+    try:
+        with st.spinner("Drafting tracked changes for each issue… this can take a minute."):
+            response = requests.post(f"{API_URL}/redlines/documents/{document_id}", timeout=900)
+    except requests.RequestException as exc:
+        st.error(f"Could not reach the API at {API_URL}. Is it running? ({type(exc).__name__})")
+        return None
+    if response.status_code == 200:
+        try:
+            stats = json.loads(response.headers.get("X-Redline-Stats", "{}"))
+        except ValueError:
+            stats = {}
+        return response.content, stats
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        detail = None
+    st.error(detail or response.text)
     return None
 
 

@@ -41,3 +41,32 @@ def test_non_canonical_uuid_forms_are_rejected(form):
     variant = doc_id.upper() if form == "UPPER" else form % doc_id
     with pytest.raises(DocumentNotFoundError):
         load_document(variant)
+
+
+def test_analysis_round_trip_and_missing(tmp_path, monkeypatch):
+    from apps.api.db.metadata_store import (
+        AnalysisNotFoundError,
+        load_analysis,
+        save_analysis,
+    )
+
+    doc_id = str(uuid.uuid4())
+    with pytest.raises(AnalysisNotFoundError):
+        load_analysis(doc_id)
+    save_analysis(doc_id, '{"ok": true}')
+    assert load_analysis(doc_id) == '{"ok": true}'
+
+
+def test_find_upload(tmp_path, monkeypatch):
+    from apps.api.db.metadata_store import find_upload
+
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr(metadata_store, "UPLOAD_DIR", str(uploads))
+    doc_id = str(uuid.uuid4())
+    assert find_upload(doc_id) is None
+    uploads.mkdir()
+    (uploads / f"{uuid.uuid4()}.pdf").write_bytes(b"other")
+    (uploads / f"{doc_id}.DOCX").write_bytes(b"mine")
+    assert find_upload(doc_id).endswith(f"{doc_id}.DOCX")
+    with pytest.raises(DocumentNotFoundError):
+        find_upload("../secrets")
