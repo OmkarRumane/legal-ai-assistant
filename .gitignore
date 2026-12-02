@@ -8,3 +8,22 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Secrets (never commit)
+.env
+.env.*
+!.env.example
+
+# Runtime data (user uploads, vector index)
+data/uploads/
+data/vector_db/
+data/processed/
+
+# Claude Code personal overrides
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
