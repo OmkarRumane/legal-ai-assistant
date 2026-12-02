@@ -49,8 +49,9 @@ SUMMARY_PROMPT = """You are a senior legal counsel writing for a busy business o
 {profile}
 </profile>
 
-Verified findings from the contract review (risks, obligations, compliance issues and missing
-clauses) are below as JSON. Write an executive summary:
+Verified findings from the contract review (risks, obligations, compliance issues, missing
+clauses, and playbook_gaps: where the contract falls short of our company's standard positions)
+are below as JSON. Write an executive summary:
 - overall_risk: Low, Medium or High for signing this contract as it stands
 - summary: 5-8 plain-English sentences covering the biggest risks, key obligations and gaps
 - key_actions: 3-6 concrete next steps, most important first

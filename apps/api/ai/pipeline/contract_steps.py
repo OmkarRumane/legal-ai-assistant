@@ -47,7 +47,7 @@ def profile_to_text(profile: ContractProfile | None) -> str:
     """Rendered for prompts. Values come from contract text, so prompt fence tags are removed."""
     if profile is None:
         return "Unknown"
-    return _defence(_profile_lines(profile))
+    return strip_fences(_profile_lines(profile))
 
 
 def _profile_lines(profile: ContractProfile) -> str:
@@ -178,7 +178,7 @@ def drop_present_clauses(
 _FENCE = re.compile(r"</?\s*(contract|findings|profile)\s*>", re.IGNORECASE)
 
 
-def _defence(text: str) -> str:
+def strip_fences(text: str) -> str:
     return _FENCE.sub("[removed-tag]", text)
 
 
@@ -217,6 +217,9 @@ def findings_digest(state: dict[str, Any]) -> str:
         "compliance": dump(state.get("compliance") or [], "severity"),
         "missing_clauses": dump(state.get("missing_clauses") or [], "importance"),
         "obligations": dump(state.get("obligations") or [], None),
+        "playbook_gaps": dump(
+            [f for f in state.get("playbook") or [] if f.status != "meets"], "severity"
+        ),
     }
     return _FENCE.sub("[removed-tag]", json.dumps(digest, ensure_ascii=False, indent=1))
 

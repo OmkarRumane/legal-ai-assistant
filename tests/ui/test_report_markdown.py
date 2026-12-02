@@ -37,6 +37,17 @@ def test_report_contains_profile_summary_and_tables():
         "missing_clauses": [],
         "compliance": [],
         "obligations": [],
+        "playbook_name": "Ours",
+        "playbook": [
+            {
+                "topic": "Limitation of liability",
+                "status": "deviates",
+                "severity": "High",
+                "clause_id": "C4",
+                "explanation": "No cap",
+                "suggested_change": "Cap at 1x fees",
+            }
+        ],
         "errors": ["compliance: clauses C2-C3 could not be analysed (TimeoutError)"],
     }
 
@@ -50,6 +61,8 @@ def test_report_contains_profile_summary_and_tables():
     assert "| C4 | High | Liability | liability is unlimited \\| for any loss |" in md
     assert "Uncapped liability above \\$5,000\\." not in md
     assert "## Missing clauses\n\nNone found." in md
+    assert "## Playbook check: Ours" in md
+    assert "| Limitation of liability | Deviates | High | C4 | No cap | Cap at 1x fees |" in md
     assert "could not be analysed" in md
     assert md.rstrip().endswith(DISCLAIMER)
 

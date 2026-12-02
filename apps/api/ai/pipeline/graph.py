@@ -1,17 +1,19 @@
 """LangGraph pipeline for full-contract review.
 
                                 ┌─> risk_review ─────────┐
-    extract_clauses ─> classify ┼─> obligation_review ───┤
-                                ├─> compliance_review ───┼─> verify ─> summarize ─> END
-                                └─> missing_clauses ─────┘
+                                ├─> obligation_review ───┤
+    extract_clauses ─> classify ┼─> compliance_review ───┼─> verify ─> summarize ─> END
+                                ├─> missing_clauses ─────┤
+                                └─> playbook_review ─────┘
 
 - classify: contract type, parties, governing law (fed to every reviewer as context)
 - the reviewers run in parallel (same superstep) over every clause
 - missing_clauses: standard clauses this type of contract should have but doesn't
+- playbook_review: each company playbook rule -> meets / fallback / deviates / not addressed
 - verify: drops findings whose quotes are not in the contract
 - summarize: executive summary built only from the verified findings
 
-classifier, missing-clause detector and summarizer are optional so the core review still
+classifier, missing-clause detector, playbook reviewer and summarizer are optional so the core review still
 works (and tests stay small) without them.
 """
 
@@ -22,7 +24,7 @@ from langgraph.graph import END, START, StateGraph
 
 from apps.api.ai.chunking.clause_extractor import extract_clauses
 from apps.api.ai.pipeline.contract_steps import profile_to_text
-from apps.api.ai.pipeline.verifier import verify_findings
+from apps.api.ai.pipeline.verifier import verify_findings, verify_playbook_findings
 from apps.api.models.analysis import (
     Clause,
     ContractProfile,
@@ -46,6 +48,8 @@ class PipelineState(TypedDict, total=False):
     obligations: list[Any]
     compliance: list[Any]
     missing_clauses: list[MissingClause]
+    playbook_name: Optional[str]
+    playbook: list[Any]
     executive_summary: Optional[ExecutiveSummary]
     # Written by parallel branches (and later steps), so they need reducers to merge
     rejected: Annotated[list[RejectedFinding], operator.add]
@@ -60,6 +64,7 @@ def build_pipeline(
     classifier: Any = None,
     missing_detector: Any = None,
     summarizer: Any = None,
+    playbook_reviewer: Any = None,
 ):
     """reviewers maps 'risk' / 'obligation' / 'compliance' to an agent with .review()."""
     missing = set(REVIEW_KEYS) - set(reviewers)
@@ -100,6 +105,15 @@ def build_pipeline(
         )
         return {"missing_clauses": items, "rejected": rejected, "errors": errors}
 
+    def check_playbook(state: PipelineState) -> dict:
+        clauses = state.get("clauses") or []
+        if playbook_reviewer is None or not clauses:
+            return {"playbook_name": None, "playbook": []}
+        name, findings, errors = playbook_reviewer.review(
+            clauses, state.get("profile"), profile_to_text(state.get("profile"))
+        )
+        return {"playbook_name": name, "playbook": findings, "errors": errors}
+
     def verify(state: PipelineState) -> dict:
         clauses = state.get("clauses") or []
         update: dict[str, Any] = {}
@@ -108,6 +122,9 @@ def build_pipeline(
             kept, dropped = verify_findings(category, state.get(key) or [], clauses)
             update[key] = kept
             rejected.extend(dropped)
+        kept, dropped = verify_playbook_findings(state.get("playbook") or [], clauses)
+        update["playbook"] = kept
+        rejected.extend(dropped)
         update["rejected"] = rejected
         return update
 
@@ -117,12 +134,13 @@ def build_pipeline(
         summary, errors = summarizer.summarize(state, profile_to_text(state.get("profile")))
         return {"executive_summary": summary, "errors": errors}
 
-    branches = [f"{c}_review" for c in REVIEW_KEYS] + ["missing_clauses"]
+    branches = [f"{c}_review" for c in REVIEW_KEYS] + ["missing_clauses", "playbook_review"]
 
     graph = StateGraph(PipelineState)
     graph.add_node("extract_clauses", extract)
     graph.add_node("classify", classify)
     graph.add_node("missing_clauses", find_missing)
+    graph.add_node("playbook_review", check_playbook)
     graph.add_node("verify", verify)
     graph.add_node("summarize", summarize)
     graph.add_edge(START, "extract_clauses")

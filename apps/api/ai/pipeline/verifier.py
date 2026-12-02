@@ -78,3 +78,54 @@ def verify_findings(
         )
 
     return kept, rejected
+
+
+def verify_playbook_findings(
+    findings: list[Any], clauses: list[Clause]
+) -> tuple[list[Any], list[RejectedFinding]]:
+    """Check the quote behind each playbook result.
+
+    Results based on the topic being absent need no quote. Any other result whose quote is
+    missing or not in the contract is NOT dropped (that would hide a possible High gap): it is
+    downgraded to "needs_review" with the rule's severity, and also listed in rejected.
+    """
+    kept: list[Any] = []
+    rejected: list[RejectedFinding] = []
+    for finding in findings:
+        if finding.based_on_absence or finding.status == "not_addressed":
+            kept.append(finding)
+            continue
+
+        reason = None
+        if not finding.excerpt or not finding.clause_id:
+            reason = f"'{finding.status}' result gave no quote from the contract"
+        else:
+            verified, dropped = verify_findings("playbook", [finding], clauses)
+            if verified:
+                kept.append(verified[0])
+                continue
+            reason = dropped[0].reason
+
+        rejected.append(
+            RejectedFinding(
+                category="playbook",
+                clause_id=finding.clause_id or "-",
+                excerpt=finding.excerpt or finding.topic,
+                reason=reason,
+            )
+        )
+        kept.append(
+            finding.model_copy(
+                update={
+                    "status": "needs_review",
+                    "severity": finding.rule_severity,
+                    "clause_id": None,
+                    "excerpt": None,
+                    "explanation": (
+                        f"The AI said '{finding.status}' but its quote could not be verified "
+                        f"({reason}). Check this topic manually. AI note: {finding.explanation}"
+                    ),
+                }
+            )
+        )
+    return kept, rejected

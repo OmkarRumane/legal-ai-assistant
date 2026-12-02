@@ -9,6 +9,7 @@ from apps.api.ai.pipeline.contract_steps import (
     MissingClauseDetector,
 )
 from apps.api.ai.pipeline.graph import build_pipeline
+from apps.api.ai.pipeline.playbook_reviewer import PlaybookReviewer
 from apps.api.ai.pipeline.review_agent import ClauseReviewAgent
 from apps.api.ai.prompts.clause_review_prompts import (
     COMPLIANCE_CLAUSE_PROMPT,
@@ -56,6 +57,7 @@ class ContractReviewService:
                     "missing_clauses", MISSING_CLAUSES_PROMPT, MissingClauses, llm
                 ),
                 summarizer=ExecutiveSummarizer("summary", SUMMARY_PROMPT, ExecutiveSummary, llm),
+                playbook_reviewer=PlaybookReviewer(llm),
             )
         )
 
@@ -74,6 +76,8 @@ class ContractReviewService:
             obligations=state.get("obligations") or [],
             compliance=state.get("compliance") or [],
             missing_clauses=state.get("missing_clauses") or [],
+            playbook_name=state.get("playbook_name"),
+            playbook=state.get("playbook") or [],
             rejected=state.get("rejected") or [],
             errors=state.get("errors") or [],
         )

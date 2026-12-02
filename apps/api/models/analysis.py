@@ -5,7 +5,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-Severity = Literal["Low", "Medium", "High"]
+from apps.api.models.common import Severity
+from apps.api.models.playbook import PlaybookFinding
 
 
 class Clause(BaseModel):
@@ -91,7 +92,7 @@ class ExecutiveSummary(BaseModel):
 
 
 class RejectedFinding(BaseModel):
-    category: Literal["risk", "obligation", "compliance", "missing_clause"]
+    category: Literal["risk", "obligation", "compliance", "missing_clause", "playbook"]
     clause_id: str
     excerpt: str
     reason: str
@@ -108,6 +109,10 @@ class ContractAnalysis(BaseModel):
     obligations: list[ObligationFinding]
     compliance: list[ComplianceFinding]
     missing_clauses: list[MissingClause] = Field(default_factory=list)
+    playbook_name: Optional[str] = None
+    playbook: list[PlaybookFinding] = Field(
+        default_factory=list, description="Each applicable playbook rule and how the contract fares"
+    )
     rejected: list[RejectedFinding] = Field(
         default_factory=list,
         description="Findings dropped by the verifier because their quote was not in the contract",

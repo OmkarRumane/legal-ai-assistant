@@ -7,6 +7,13 @@ from components.report_markdown import md_escape
 
 API_URL = "http://localhost:8000/api/v1"
 RISK_ICON = {"High": "🔴", "Medium": "🟠", "Low": "🟢"}
+PLAYBOOK_STATUS = {
+    "meets": "✅ Meets",
+    "fallback": "🟡 Fallback",
+    "deviates": "❌ Deviates",
+    "not_addressed": "⚪ Not addressed",
+    "needs_review": "🔍 Needs review",
+}
 
 
 def run_review(document_id: str) -> dict | None:
@@ -66,11 +73,38 @@ def show_profile_and_summary(data: dict) -> None:
                 st.markdown(f"{i}. {md_escape(action)}")
 
 
+def show_playbook(data: dict, only_gaps: bool = False) -> None:
+    findings = data.get("playbook") or []
+    if not findings:
+        return
+    counts = {s: sum(f["status"] == s for f in findings) for s in PLAYBOOK_STATUS}
+    st.markdown(f"#### 📘 Playbook check: {md_escape(data.get('playbook_name') or 'playbook')}")
+    st.caption(" · ".join(f"{label}: {counts[s]}" for s, label in PLAYBOOK_STATUS.items()))
+    rows = [
+        {**f, "status": PLAYBOOK_STATUS.get(f["status"], f["status"])}
+        for f in findings
+        if not only_gaps or f["status"] != "meets"
+    ]
+    if rows:
+        columns = [
+            "topic",
+            "status",
+            "severity",
+            "clause_id",
+            "excerpt",
+            "explanation",
+            "suggested_change",
+        ]
+        frame = pd.DataFrame(rows)
+        st.dataframe(frame[[c for c in columns if c in frame]], width="stretch", hide_index=True)
+
+
 def show_analysis(data: dict) -> None:
     st.success(
         f"Reviewed {data['clause_count']} clauses of {data.get('filename') or 'the document'}."
     )
     show_profile_and_summary(data)
+    show_playbook(data)
     show_table(
         "⚠️ Risks",
         data["risks"],
