@@ -1,6 +1,5 @@
 import uuid
 from datetime import datetime
-from langchain_openai import ChatOpenAI
 from apps.api.models.report import LegalReport
 from apps.api.services.analysis_service import AnalysisService
 from apps.api.core.config import settings
