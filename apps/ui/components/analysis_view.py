@@ -1,6 +1,9 @@
 """Streamlit rendering for a ContractAnalysis API response, shared by the Analyze and Reports pages."""
 
 import json
+import os
+import time
+from datetime import datetime
 
 import pandas as pd
 import requests
@@ -18,51 +21,122 @@ PLAYBOOK_STATUS = {
 }
 
 
-def run_review(document_id: str) -> dict | None:
-    """Call the pipeline; store the result in session state so other pages can reuse it."""
-    try:
-        with st.spinner("Agents are reviewing every clause… this can take a minute or two."):
-            response = requests.post(f"{API_URL}/analysis/documents/{document_id}", timeout=900)
-    except requests.RequestException as exc:
-        st.error(f"Could not reach the API at {API_URL}. Is it running? ({type(exc).__name__})")
-        return None
-    if response.status_code == 200:
-        data = response.json()
-        st.session_state["last_analysis"] = data
-        return data
-    if response.status_code == 404:
-        st.error("Document not found. Upload it again on the Upload page.")
-    elif response.status_code == 503:
-        try:
-            detail = response.json().get("detail")
-        except ValueError:
-            detail = None
-        st.error(detail or "The analysis service is not configured.")
-    else:
-        st.error(response.text)
-    return None
+POLL_SECONDS = float(os.environ.get("UI_POLL_SECONDS", "2"))
+MAX_WAIT_SECONDS = 30 * 60
+NOT_REACHABLE = "Could not reach the API at {url}. Is it running? ({error})"
 
 
-def create_redline(document_id: str) -> tuple[bytes, dict] | None:
-    """Ask the API for a redlined Word file. Returns (docx bytes, stats) or None."""
-    try:
-        with st.spinner("Drafting tracked changes for each issue… this can take a minute."):
-            response = requests.post(f"{API_URL}/redlines/documents/{document_id}", timeout=900)
-    except requests.RequestException as exc:
-        st.error(f"Could not reach the API at {API_URL}. Is it running? ({type(exc).__name__})")
-        return None
-    if response.status_code == 200:
-        try:
-            stats = json.loads(response.headers.get("X-Redline-Stats", "{}"))
-        except ValueError:
-            stats = {}
-        return response.content, stats
+def _detail(response) -> str:
     try:
         detail = response.json().get("detail")
-    except ValueError:
+    except (ValueError, AttributeError):
         detail = None
-    st.error(detail or response.text)
+    return str(detail or response.text or f"HTTP {response.status_code}")
+
+
+def _call(method: str, path: str, **kwargs):
+    """requests call that shows a clear error (and returns None) if the API is down."""
+    try:
+        return requests.request(
+            method, f"{API_URL}{path}", timeout=kwargs.pop("timeout", 60), **kwargs
+        )
+    except requests.RequestException as exc:
+        st.error(NOT_REACHABLE.format(url=API_URL, error=type(exc).__name__))
+        return None
+
+
+def _wait_for_job(job: dict, title: str) -> bool:
+    """Poll a background job, showing a progress bar and the steps finished so far."""
+    bar = st.progress(0.0, text=title)
+    checklist = st.empty()
+    waited = 0.0
+    while job["status"] in ("queued", "running"):
+        if waited > MAX_WAIT_SECONDS:
+            st.error("This is taking unusually long. Check the API logs, then try again.")
+            return False
+        time.sleep(POLL_SECONDS)
+        waited += POLL_SECONDS
+        response = _call("GET", f"/jobs/{job['job_id']}", timeout=30)
+        if response is None:
+            return False
+        if response.status_code != 200:
+            st.error(_detail(response))
+            return False
+        job = response.json()
+        bar.progress(min(float(job["progress"]), 1.0), text=f"{title}: {md_escape(job['step'])}")
+        if job["steps_done"]:
+            checklist.markdown("\n".join(f"- ✓ {md_escape(s)}" for s in job["steps_done"]))
+    if job["status"] == "failed":
+        st.error(f"{title} failed: {md_escape(job.get('error') or 'unknown error')}")
+        return False
+    bar.progress(1.0, text=f"{title}: done")
+    return True
+
+
+def _start_job(path: str, params: dict | None = None) -> dict | None:
+    response = _call("POST", path, timeout=60, params=params)
+    if response is None:
+        return None
+    if response.status_code in (200, 202):
+        return response.json()
+    if response.status_code == 404:
+        st.error("Document not found. Upload it again on the Upload page.")
+    else:
+        st.error(md_escape(_detail(response)))
     return None
+
+
+def run_review(document_id: str) -> dict | None:
+    """Run the review as a background job with live progress; store the result in session
+    state so other pages can reuse it."""
+    job = _start_job(f"/analysis/documents/{document_id}/jobs")
+    if job is None or not _wait_for_job(job, "Reviewing the contract"):
+        return None
+    response = _call("GET", f"/analysis/documents/{document_id}")
+    if response is None:
+        return None
+    if response.status_code != 200:
+        st.error(md_escape(_detail(response)))
+        return None
+    data = response.json()
+    st.session_state["last_analysis"] = data
+    st.session_state.pop("redline", None)  # any earlier redline belongs to the old review
+    return data
+
+
+def create_redline(document_id: str, review_generated_at: str) -> tuple[bytes, dict] | None:
+    """Draft the redlined Word file for the review on screen, as a background job.
+    Returns (docx bytes, stats) or None."""
+    job = _start_job(
+        f"/redlines/documents/{document_id}/jobs",
+        params={"review_generated_at": review_generated_at},
+    )
+    if job is None or not _wait_for_job(job, "Drafting tracked changes"):
+        return None
+    response = _call("GET", f"/redlines/documents/{document_id}")
+    if response is None:
+        return None
+    if response.status_code != 200:
+        st.error(md_escape(_detail(response)))
+        return None
+    built_from = response.headers.get("X-Review-Generated-At", "")
+    if not _same_time(built_from, review_generated_at):
+        st.error("The redline on the server was built from a different review. Try again.")
+        return None
+    try:
+        stats = json.loads(response.headers.get("X-Redline-Stats", "{}"))
+    except ValueError:
+        stats = {}
+    return response.content, stats
+
+
+def _same_time(a: str, b: str) -> bool:
+    try:
+        return datetime.fromisoformat(a.replace("Z", "+00:00")) == datetime.fromisoformat(
+            b.replace("Z", "+00:00")
+        )
+    except (ValueError, AttributeError):
+        return False
 
 
 def show_table(title: str, rows: list[dict], columns: list[str]) -> None:

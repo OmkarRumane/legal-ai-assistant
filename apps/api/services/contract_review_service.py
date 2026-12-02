@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from functools import lru_cache
+from typing import Callable, Optional
 
 from apps.api.ai.pipeline.contract_steps import (
     ContractClassifier,
@@ -33,6 +34,19 @@ from apps.api.models.analysis import (
     RiskFindings,
 )
 
+# Shown to the user as each pipeline step finishes
+STEP_LABELS = {
+    "extract_clauses": "Split the contract into clauses",
+    "classify": "Identified contract type, parties and governing law",
+    "risk_review": "Risk review",
+    "obligation_review": "Obligations extracted",
+    "compliance_review": "Compliance review",
+    "missing_clauses": "Checked for missing clauses",
+    "playbook_review": "Checked against your playbook",
+    "verify": "Verified quotes against the contract",
+    "summarize": "Wrote the executive summary",
+}
+
 
 class ContractReviewService:
     def __init__(self, pipeline):
@@ -61,10 +75,25 @@ class ContractReviewService:
             )
         )
 
-    def review_document(self, document_id: str) -> ContractAnalysis:
-        """Raises DocumentNotFoundError if the document was never uploaded."""
+    def review_document(
+        self, document_id: str, progress: Optional[Callable[[str, float], None]] = None
+    ) -> ContractAnalysis:
+        """Raises DocumentNotFoundError if the document was never uploaded.
+
+        progress(step, fraction) is called as each pipeline step finishes."""
         document = load_document(document_id)
-        state = self.pipeline.invoke({"text": document["text"], "errors": []})
+        total = len(STEP_LABELS)
+        finished = 0
+        state: dict = {}
+        for mode, chunk in self.pipeline.stream(
+            {"text": document["text"], "errors": []}, stream_mode=["updates", "values"]
+        ):
+            if mode == "values":
+                state = chunk  # full state after each step; the last one is the result
+            elif progress is not None:
+                for node in chunk:
+                    finished += 1
+                    progress(STEP_LABELS.get(node, node), min(finished / total, 0.99))
         analysis = ContractAnalysis(
             document_id=document_id,
             filename=document.get("metadata", {}).get("filename"),

@@ -1,7 +1,9 @@
 """Build a redlined Word file (tracked changes + comments) from a document's latest review."""
 
 import io
+from datetime import datetime
 from functools import lru_cache
+from typing import Callable, Optional
 
 from docx import Document
 from pydantic import ValidationError
@@ -12,12 +14,15 @@ from apps.api.ai.pipeline.redline_drafter import RedlineDrafter
 from apps.api.core.llm import get_llm
 from apps.api.db.metadata_store import (
     AnalysisNotFoundError,
+    RedlineNotFoundError,
     find_upload,
     load_analysis,
     load_document,
+    load_redline,
+    save_redline,
 )
 from apps.api.models.analysis import ContractAnalysis
-from apps.api.models.redline import RedlineStats
+from apps.api.models.redline import RedlineDownload, RedlineStats
 from apps.api.utils.docx_redline import (
     NewSection,
     TextEdit,
@@ -29,25 +34,54 @@ from apps.api.utils.docx_redline import (
 ADDITIONS_TITLE = "Proposed additional clauses"
 
 
+class ReviewChangedError(Exception):
+    """The saved review is not the one the user asked to redline."""
+
+    user_facing = True  # message is ours: safe to show on a failed job
+
+
 class RedlineService:
     def __init__(self, drafter: RedlineDrafter):
         self.drafter = drafter
 
-    def build(self, document_id: str) -> tuple[bytes, str, RedlineStats]:
-        """Return (docx bytes, download file name, stats).
-
-        Raises DocumentNotFoundError (unknown document) or AnalysisNotFoundError (not reviewed).
-        """
+    @staticmethod
+    def load_review(document_id: str) -> ContractAnalysis:
         try:
-            analysis = ContractAnalysis.model_validate_json(load_analysis(document_id))
+            return ContractAnalysis.model_validate_json(load_analysis(document_id))
         except ValidationError as exc:
             raise AnalysisNotFoundError(
                 "The saved review was made by an older version of the app"
             ) from exc
+
+    def build(
+        self,
+        document_id: str,
+        progress: Optional[Callable[[str, float], None]] = None,
+        expected_review_at: Optional[datetime] = None,
+    ) -> tuple[bytes, str, RedlineStats]:
+        """Return (docx bytes, download file name, stats), and save them for later download.
+
+        Raises DocumentNotFoundError (unknown document) or AnalysisNotFoundError (not reviewed).
+        progress(step, fraction) is called as clauses are drafted."""
+        analysis = self.load_review(document_id)
+        if expected_review_at is not None and analysis.generated_at != expected_review_at:
+            raise ReviewChangedError(
+                "The contract was reviewed again since this page loaded. "
+                "Reload the review, then create the redline."
+            )
         document = load_document(document_id)
         clauses = extract_clauses(document["text"])
 
-        plan = self.drafter.plan(analysis, clauses, profile_to_text(analysis.profile))
+        total = max(self.drafter.count_steps(analysis, clauses), 1) + 1  # +1: writing the file
+        done = 0
+
+        def step(message: str) -> None:
+            nonlocal done
+            done += 1
+            if progress:
+                progress(message, min(done / total, 0.99))
+
+        plan = self.drafter.plan(analysis, clauses, profile_to_text(analysis.profile), step)
 
         upload = find_upload(document_id)
         if upload and upload.lower().endswith(".docx"):
@@ -69,6 +103,7 @@ class RedlineService:
         buffer = io.BytesIO()
         doc.save(buffer)
         stem = (analysis.filename or document_id).rsplit(".", 1)[0]
+        filename = f"{stem}_redline.docx"
         stats = RedlineStats(
             edits_applied=len(result.applied),
             clauses_added=len(plan.additions),
@@ -80,7 +115,28 @@ class RedlineService:
             ],
             errors=plan.errors,
         )
-        return buffer.getvalue(), f"{stem}_redline.docx", stats
+        content = buffer.getvalue()
+        save_redline(
+            document_id,
+            content,
+            RedlineDownload(
+                filename=filename, stats=stats, review_generated_at=analysis.generated_at
+            ).model_dump(mode="json"),
+        )
+        if progress:
+            progress("Wrote the redlined Word file", 0.99)
+        return content, filename, stats
+
+    @staticmethod
+    def latest(document_id: str) -> tuple[bytes, RedlineDownload]:
+        """The last redline built for this document. Raises RedlineNotFoundError."""
+        content, info = load_redline(document_id)
+        try:
+            return content, RedlineDownload.model_validate(info)
+        except ValidationError as exc:
+            raise RedlineNotFoundError(
+                f"No usable redline for document {document_id}; create it again"
+            ) from exc
 
 
 @lru_cache(maxsize=1)

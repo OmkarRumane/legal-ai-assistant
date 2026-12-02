@@ -7,7 +7,7 @@ from apps.api.services import contract_review_service as crs
 def test_review_document_maps_pipeline_state(sample_contract):
     doc_id = str(uuid.uuid4())
     pipeline = MagicMock()
-    pipeline.invoke.return_value = {
+    final_state = {
         "clauses": [object()] * 6,
         "risks": [],
         "obligations": [],
@@ -18,6 +18,13 @@ def test_review_document_maps_pipeline_state(sample_contract):
         "executive_summary": None,
         "errors": ["risk: clauses C1-C2 could not be analysed (TimeoutError)"],
     }
+    pipeline.stream.return_value = [
+        ("updates", {"extract_clauses": {}}),
+        ("values", {"clauses": []}),
+        ("updates", {"risk_review": {}, "compliance_review": {}}),
+        ("values", final_state),
+    ]
+    steps = []
 
     with (
         patch.object(
@@ -27,13 +34,22 @@ def test_review_document_maps_pipeline_state(sample_contract):
         ),
         patch.object(crs, "save_analysis") as save_analysis,
     ):
-        result = crs.ContractReviewService(pipeline).review_document(doc_id)
+        result = crs.ContractReviewService(pipeline).review_document(
+            doc_id, lambda step, fraction: steps.append((step, round(fraction, 2)))
+        )
 
     saved_id, saved_json = save_analysis.call_args.args
     assert saved_id == doc_id
     assert crs.ContractAnalysis.model_validate_json(saved_json) == result
 
-    pipeline.invoke.assert_called_once_with({"text": sample_contract, "errors": []})
+    pipeline.stream.assert_called_once_with(
+        {"text": sample_contract, "errors": []}, stream_mode=["updates", "values"]
+    )
+    assert steps == [
+        ("Split the contract into clauses", 0.11),
+        ("Risk review", 0.22),
+        ("Compliance review", 0.33),
+    ]
     assert result.document_id == doc_id
     assert result.filename == "msa.docx"
     assert result.clause_count == 6

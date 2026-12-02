@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 from pydantic import BaseModel
+
 from apps.api.services.report_service import ReportService
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
