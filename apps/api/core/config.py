@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     groq_api_key: str | None = None
 
+    # LLM used by the analysis agents
+    llm_model: str = "qwen/qwen3-32b"
+
     # Modern Pydantic V2 configuration
     model_config = SettingsConfigDict(
         env_file=".env", 

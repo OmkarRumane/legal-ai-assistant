@@ -1,4 +1,3 @@
-from langchain_openai import ChatOpenAI
 from apps.api.core.config import settings
 from apps.api.ai.retrievers.vector_retriever import VectorRetriever
 from langchain_groq import ChatGroq

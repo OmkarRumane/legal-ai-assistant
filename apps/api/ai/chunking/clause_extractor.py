@@ -1,0 +1,165 @@
+"""Split a contract into clauses so every part of it gets reviewed.
+
+Deterministic (no LLM). A line starts a new clause only if it looks like a heading AND its
+number continues the clause numbering so far:
+  - "7. Termination", "7) Termination", "12.3 Payment terms", or a bare "7." line
+  - "Section 4 Fees", "Clause 12.1: Notices", "ARTICLE IV - Payment", "Article 2"
+"Continues" means next number at the same level (6 → 7, 6.2 → 6.3), one level deeper
+(6 → 6.1) or back up a level (6.3 → 7). That keeps numbered lists inside a clause
+("1. Return ... 2. Destroy ...") and wrapped PDF lines ("3.5 Lakhs shall be paid") from
+being mistaken for headings. Text with no usable numbering falls back to paragraph groups.
+Very long clauses are split into parts so each fits in a prompt.
+"""
+
+import re
+
+from apps.api.models.analysis import Clause
+
+MAX_CLAUSE_CHARS = 4000
+FALLBACK_GROUP_CHARS = 1500
+MIN_HEADINGS = 2
+
+_NUMERIC = re.compile(r"^([0-9]{1,3}(?:\.[0-9]{1,3}){0,3})([.)])?(?:\s+(.*))?$")
+_WORD = re.compile(
+    r"^(section|clause|article)\s+([0-9]{1,3}(?:\.[0-9]{1,3}){0,3}|[IVXLC]{1,7})\b\.?\s*(.*)$",
+    re.IGNORECASE,
+)
+# Words that show "Section 3 ..." / "15. March" is a reference or value, not a heading
+_NOT_A_TITLE = re.compile(
+    r"^(of|hereof|herein|hereunder|above|below|shall|applies|and|or|to|in|per|percent|%|"
+    r"lakhs?|crores?|days?|months?|years?|hours?|january|february|march|april|may|june|"
+    r"july|august|september|october|november|december)\b",
+    re.IGNORECASE,
+)
+_ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+
+
+def _roman_to_int(value: str) -> int:
+    total = 0
+    for i, ch in enumerate(value.upper()):
+        n = _ROMAN[ch]
+        nxt = _ROMAN[value.upper()[i + 1]] if i + 1 < len(value) else 0
+        total += -n if n < nxt else n
+    return total
+
+
+def _parse_number(raw: str) -> tuple[int, ...]:
+    if raw.replace(".", "").isdigit():
+        return tuple(int(p) for p in raw.split("."))
+    return (_roman_to_int(raw),)
+
+
+def _candidate(line: str) -> tuple[tuple[int, ...], str] | None:
+    """Return (number, title) if the line is shaped like a heading."""
+    stripped = line.strip()
+    if not stripped or len(stripped) > 200:
+        return None
+
+    m = _WORD.match(stripped)
+    if m:
+        rest = m.group(3).strip()
+        title = rest.lstrip(".:-–—) ").strip()
+        separated = rest[:1] in {":", "-", "–", "—", ")"}
+        if rest and not separated and (not title[:1].isupper() or _NOT_A_TITLE.match(title)):
+            return None  # "Section 3 of the IT Act applies."
+        return _parse_number(m.group(2)), title
+
+    m = _NUMERIC.match(stripped)
+    if m:
+        number, punct, title = m.group(1), m.group(2), (m.group(3) or "").strip()
+        if not punct and "." not in number:
+            return None  # "2026 Annual fee", "30 days"
+        if title:
+            if not (title[:1].isupper() or title[:1] in "\"'“("):
+                return None
+            if _NOT_A_TITLE.match(title):
+                return None  # "3.5 Lakhs shall be paid", "15. March 2026"
+        return _parse_number(number), title
+    return None
+
+
+def _continues(prev: tuple[int, ...] | None, cur: tuple[int, ...]) -> bool:
+    if prev is None:
+        return cur[-1] == 1 or cur == (0,)  # numbering starts at 1 (or 1.1)
+    if cur == prev + (1,):  # one level deeper: 6 → 6.1
+        return True
+    for depth in range(len(prev), 0, -1):  # same level or back up: 6.2 → 6.3, 6.3 → 7
+        if cur == prev[: depth - 1] + (prev[depth - 1] + 1,):
+            return True
+    return False
+
+
+def _hard_split(text: str, limit: int) -> list[str]:
+    return [text[i : i + limit] for i in range(0, len(text), limit)]
+
+
+def _split_long(heading: str, text: str) -> list[tuple[str, str]]:
+    if len(text) <= MAX_CLAUSE_CHARS:
+        return [(heading, text)]
+    pieces: list[str] = []
+    for piece in re.split(r"(?<=[.;:])\s+|\n{2,}", text):
+        pieces.extend(
+            _hard_split(piece, MAX_CLAUSE_CHARS) if len(piece) > MAX_CLAUSE_CHARS else [piece]
+        )
+    parts, current = [], ""
+    for piece in pieces:
+        if current and len(current) + len(piece) + 1 > MAX_CLAUSE_CHARS:
+            parts.append(current)
+            current = ""
+        current = f"{current} {piece}".strip()
+    if current:
+        parts.append(current)
+    return [(f"{heading} (part {i}/{len(parts)})", p) for i, p in enumerate(parts, 1)]
+
+
+def _paragraph_groups(text: str) -> list[tuple[str, str]]:
+    groups, current = [], ""
+    for para in (p.strip() for p in re.split(r"\n\s*\n", text)):
+        if not para:
+            continue
+        if current and len(current) + len(para) > FALLBACK_GROUP_CHARS:
+            groups.append(current)
+            current = ""
+        current = f"{current}\n\n{para}".strip()
+    if current:
+        groups.append(current)
+    return [(f"Paragraph group {i}", g) for i, g in enumerate(groups, 1)]
+
+
+def extract_clauses(text: str) -> list[Clause]:
+    lines = text.splitlines()
+    sections: list[list] = []  # [heading, body_lines, needs_title]
+    preamble: list[str] = []
+    prev_number: tuple[int, ...] | None = None
+
+    for line in lines:
+        found = _candidate(line)
+        if found and _continues(prev_number, found[0]):
+            prev_number = found[0]
+            sections.append([line.strip(), [line.strip()], not found[1]])
+            continue
+        target = sections[-1][1] if sections else preamble
+        target.append(line)
+        # A bare "7." heading takes its title from the next non-empty line
+        if sections and sections[-1][2] and line.strip():
+            sections[-1][0] = f"{sections[-1][0]} {line.strip()}"
+            sections[-1][2] = False
+
+    if len(sections) < MIN_HEADINGS:
+        raw = _paragraph_groups(text)
+    else:
+        raw = []
+        preamble_text = "\n".join(preamble).strip()
+        if preamble_text:
+            raw.append(("Preamble", preamble_text))
+        for heading, body, _ in sections:
+            raw.append((heading, "\n".join(body).strip()))
+
+    clauses: list[Clause] = []
+    for heading, body in raw:
+        for part_heading, part_text in _split_long(heading, body):
+            if part_text.strip():
+                clauses.append(
+                    Clause(clause_id=f"C{len(clauses) + 1}", heading=part_heading, text=part_text)
+                )
+    return clauses

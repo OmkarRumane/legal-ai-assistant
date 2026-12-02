@@ -20,7 +20,10 @@ if uploaded_file:
             )
 
         if response.status_code == 200:
-            st.success("Document uploaded successfully")
-            st.json(response.json()["metadata"])
+            metadata = response.json()["metadata"]
+            st.session_state["last_document_id"] = metadata["document_id"]
+            st.session_state["last_document_name"] = metadata["filename"]
+            st.success("Document uploaded. Open the Analyze page to run a full contract review.")
+            st.json(metadata)
         else:
             st.error(response.text)

@@ -5,6 +5,7 @@ from apps.api.ai.loaders.pdf_loader import load_pdf_text
 from apps.api.ai.loaders.docx_loader import load_docx_text
 from apps.api.ai.loaders.excel_loader import load_excel_text
 from apps.api.services.embedding_service import EmbeddingService
+from apps.api.db.metadata_store import save_document
 
 SUPPORTED_EXTENSIONS = {"pdf", "docx", "xlsx"}
 
@@ -38,9 +39,6 @@ class DocumentService:
                 "(it may be a scanned PDF or image-only file)"
             )
 
-        # Index the document so the analysis agents can retrieve it
-        EmbeddingService().embed_document(document_id, text)
-
         metadata = DocumentMetadata(
             document_id=document_id,
             filename=file.filename,
@@ -49,6 +47,11 @@ class DocumentService:
             size_kb=round(len(text.encode("utf-8")) / 1024, 2),
             page_count=page_count
         )
+
+        # Keep the full text first so the clause-by-clause pipeline can review this document,
+        # then index it for the question-based (retrieval) analysis
+        save_document(document_id, metadata.model_dump(mode="json"), text)
+        EmbeddingService().embed_document(document_id, text)
 
         return {
             "metadata": metadata,
