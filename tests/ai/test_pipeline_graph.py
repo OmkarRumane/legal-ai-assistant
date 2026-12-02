@@ -13,7 +13,8 @@ class FakeReviewer:
         self.seen_clause_ids = None
         self.thread = None
 
-    def review(self, clauses):
+    def review(self, clauses, profile="Unknown"):
+        self.seen_profile = profile
         self.seen_clause_ids = [c.clause_id for c in clauses]
         self.thread = threading.get_ident()
         return self.make_findings(clauses), self.errors
@@ -93,3 +94,112 @@ def test_empty_document_skips_reviewers():
 def test_missing_reviewer_is_rejected():
     with pytest.raises(ValueError, match="compliance"):
         build_pipeline({"risk": FakeReviewer(list), "obligation": FakeReviewer(list)})
+
+
+class FakeClassifier:
+    def __init__(self, profile, errors=None):
+        self.profile, self.errors = profile, errors or []
+
+    def classify(self, clauses):
+        return self.profile, self.errors
+
+
+class FakeMissingDetector:
+    def __init__(self):
+        self.seen_profile = None
+
+    def detect(self, clauses, profile):
+        from apps.api.models.analysis import MissingClause, RejectedFinding
+
+        self.seen_profile = profile
+        return (
+            [
+                MissingClause(
+                    clause_name="Force Majeure",
+                    importance="Medium",
+                    why_it_matters="x",
+                    suggested_wording="y",
+                )
+            ],
+            [
+                RejectedFinding(
+                    category="missing_clause",
+                    clause_id="-",
+                    excerpt="Termination",
+                    reason="present",
+                )
+            ],
+            [],
+        )
+
+
+class FakeSummarizer:
+    def __init__(self):
+        self.seen_state = None
+
+    def summarize(self, state, profile):
+        from apps.api.models.analysis import ExecutiveSummary
+
+        self.seen_state = dict(state)
+        return ExecutiveSummary(overall_risk="High", summary="s", key_actions=["a"]), []
+
+
+def test_full_pipeline_with_classifier_missing_clauses_and_summary(sample_contract):
+    from apps.api.models.analysis import ContractProfile
+
+    hallucinated = RiskFinding(
+        clause_id="C5",
+        excerpt="terminate with ninety days written notice",
+        risk_type="Termination",
+        risk_level="Low",
+        explanation="x",
+        recommendation="y",
+    )
+    real = RiskFinding(
+        clause_id="C4",
+        excerpt="liability is unlimited for any loss",
+        risk_type="Liability",
+        risk_level="High",
+        explanation="Uncapped",
+        recommendation="Cap it",
+    )
+    reviewers = {
+        "risk": FakeReviewer(lambda cs: [real, hallucinated]),
+        "obligation": FakeReviewer(lambda cs: []),
+        "compliance": FakeReviewer(lambda cs: []),
+    }
+    profile = ContractProfile(
+        contract_type="Services Agreement", summary="s", governing_law="India"
+    )
+    detector, summarizer = FakeMissingDetector(), FakeSummarizer()
+
+    state = build_pipeline(
+        reviewers,
+        classifier=FakeClassifier(profile, errors=[]),
+        missing_detector=detector,
+        summarizer=summarizer,
+    ).invoke({"text": sample_contract, "errors": []})
+
+    # every reviewer and the detector got the classifier's profile as context
+    assert all("Governing law: India" in r.seen_profile for r in reviewers.values())
+    assert "Services Agreement" in detector.seen_profile
+    # summary only sees verified findings
+    assert [r.excerpt for r in summarizer.seen_state["risks"]] == [real.excerpt]
+    assert state["executive_summary"].overall_risk == "High"
+    assert state["profile"].contract_type == "Services Agreement"
+    assert [m.clause_name for m in state["missing_clauses"]] == ["Force Majeure"]
+    # rejections from the detector and the verifier are merged
+    assert sorted(r.category for r in state["rejected"]) == ["missing_clause", "risk"]
+
+
+def test_classifier_failure_does_not_stop_review(sample_contract):
+    reviewers = {k: FakeReviewer(lambda cs: []) for k in ("risk", "obligation", "compliance")}
+    state = build_pipeline(
+        reviewers,
+        classifier=FakeClassifier(None, errors=["classifier: step failed (TimeoutError)"]),
+    ).invoke({"text": sample_contract, "errors": []})
+
+    assert state["profile"] is None
+    assert all(r.seen_profile == "Unknown" for r in reviewers.values())
+    assert state["errors"] == ["classifier: step failed (TimeoutError)"]
+    assert state["executive_summary"] is None

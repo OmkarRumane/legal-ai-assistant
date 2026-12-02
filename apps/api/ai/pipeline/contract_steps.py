@@ -1,0 +1,228 @@
+"""Single-call pipeline steps: classifier, missing-clause detector and executive summary.
+
+Each step makes one structured LLM call and returns (result_or_None, errors). A failure is
+reported in errors rather than stopping the pipeline.
+"""
+
+import json
+import re
+from typing import Any
+
+from loguru import logger
+
+from apps.api.ai.pipeline.review_agent import render_clauses
+from apps.api.models.analysis import (
+    Clause,
+    ContractProfile,
+    ExecutiveSummary,
+    MissingClause,
+    RejectedFinding,
+)
+
+PROFILE_MAX_CHARS = 6000
+PROFILE_KEY_CLAUSE_CHARS = 3000
+MAX_SUMMARY_FINDINGS = 40
+
+_KEY_CLAUSE = re.compile(
+    r"govern|applicable law|jurisdiction|arbitrat|\bterm\b|effective date|commence",
+    re.IGNORECASE,
+)
+
+
+class _StructuredStep:
+    def __init__(self, name: str, prompt: str, schema: type, llm: Any):
+        self.name = name
+        self.prompt = prompt
+        self.structured_llm = llm.with_structured_output(schema)
+
+    def _call(self, **fields: str) -> tuple[Any, list[str]]:
+        try:
+            return self.structured_llm.invoke(self.prompt.format(**fields)), []
+        except Exception as exc:  # LLM/network/validation error
+            logger.warning(f"{self.name} step failed: {exc}")
+            return None, [f"{self.name}: step failed ({type(exc).__name__})"]
+
+
+def profile_to_text(profile: ContractProfile | None) -> str:
+    """Rendered for prompts. Values come from contract text, so prompt fence tags are removed."""
+    if profile is None:
+        return "Unknown"
+    return _defence(_profile_lines(profile))
+
+
+def _profile_lines(profile: ContractProfile) -> str:
+    parties = ", ".join(f"{p.name} ({p.role})" for p in profile.parties) or "not stated"
+    return "\n".join(
+        [
+            f"Type: {profile.contract_type}",
+            f"Purpose: {profile.summary}",
+            f"Parties: {parties}",
+            f"Governing law: {profile.governing_law or 'not stated'}",
+            f"Jurisdiction / seat: {profile.jurisdiction or 'not stated'}",
+            f"Effective date: {profile.effective_date or 'not stated'}",
+            f"Term: {profile.term or 'not stated'}",
+        ]
+    )
+
+
+def select_profile_clauses(clauses: list[Clause]) -> list[Clause]:
+    """Clauses about governing law, jurisdiction or term first, then the opening clauses.
+
+    Kept in document order. Governing law usually sits near the end, so it is picked first
+    and the size budget can't push it out.
+    """
+    chosen: set[str] = set()
+    extra = 0
+    for clause in clauses:
+        if _KEY_CLAUSE.search(clause.heading) or _KEY_CLAUSE.search(clause.text[:300]):
+            if extra + len(clause.text) <= PROFILE_KEY_CLAUSE_CHARS:
+                chosen.add(clause.clause_id)
+                extra += len(clause.text)
+
+    size = 0
+    for index, clause in enumerate(clauses):
+        if clause.clause_id in chosen:
+            continue
+        if size + len(clause.text) > PROFILE_MAX_CHARS and index > 0:
+            continue
+        chosen.add(clause.clause_id)
+        size += len(clause.text)
+        if size >= PROFILE_MAX_CHARS:
+            break
+    return [c for c in clauses if c.clause_id in chosen]
+
+
+class ContractClassifier(_StructuredStep):
+    def classify(self, clauses: list[Clause]) -> tuple[ContractProfile | None, list[str]]:
+        return self._call(clauses=render_clauses(select_profile_clauses(clauses)))
+
+
+# The model sometimes reports a clause as "missing" when the contract has it under a heading.
+# A claim is dropped only if ONE clause heading contains every significant word of the missing
+# clause's name (compared by word stem, plus a few synonyms). "Governing Law" is dropped when
+# there is a "12. Governing Law" heading, but "Termination for Convenience" is kept when the
+# only heading is "Termination". Body text is not used: generic words there cause false drops.
+_STOPWORDS = {
+    "clause",
+    "clauses",
+    "provision",
+    "provisions",
+    "the",
+    "of",
+    "and",
+    "or",
+    "for",
+    "a",
+    "an",
+    "on",
+    "to",
+    "in",
+    "by",
+    "with",
+    "missing",
+    "section",
+    "terms",
+}
+_SYNONYMS = {
+    "dispute": {"arbitr", "disput"},
+    "resolution": {"resolu", "arbitr"},
+    "governing": {"govern", "applic"},
+    "law": {"law", "laws"},
+    "indemnity": {"indemn"},
+    "confidentiality": {"confid", "non-di"},
+}
+
+
+def _stems(text: str) -> set[str]:
+    return {w[:6] for w in re.findall(r"[a-z][a-z-]+", text.lower()) if w not in _STOPWORDS}
+
+
+def _name_terms(name: str) -> list[set[str]]:
+    terms = []
+    for word in re.findall(r"[a-z][a-z-]+", name.lower()):
+        if word in _STOPWORDS:
+            continue
+        terms.append(_SYNONYMS.get(word, set()) | {word[:6]})
+    return terms
+
+
+def drop_present_clauses(
+    items: list[MissingClause], clauses: list[Clause]
+) -> tuple[list[MissingClause], list[RejectedFinding]]:
+    headings = [(c.clause_id, c.heading, _stems(c.heading)) for c in clauses]
+    kept, rejected = [], []
+    for item in items:
+        terms = _name_terms(item.clause_name)
+        match = next(
+            (
+                (cid, heading)
+                for cid, heading, stems in headings
+                if terms and all(term & stems for term in terms)
+            ),
+            None,
+        )
+        if match:
+            rejected.append(
+                RejectedFinding(
+                    category="missing_clause",
+                    clause_id=match[0],
+                    excerpt=item.clause_name,
+                    reason=f"contract already has a clause headed '{match[1]}'",
+                )
+            )
+        else:
+            kept.append(item)
+    return kept, rejected
+
+
+_FENCE = re.compile(r"</?\s*(contract|findings|profile)\s*>", re.IGNORECASE)
+
+
+def _defence(text: str) -> str:
+    return _FENCE.sub("[removed-tag]", text)
+
+
+def render_clause_outline(clauses: list[Clause], preview_chars: int = 160) -> str:
+    """One line per clause: id, heading and its first words (untrusted text is de-fenced)."""
+    lines = []
+    for c in clauses:
+        preview = re.sub(r"\s+", " ", c.text)[:preview_chars]
+        lines.append(f"[{c.clause_id}] {c.heading} :: {preview}")
+    return _FENCE.sub("[removed-tag]", "\n".join(lines))
+
+
+class MissingClauseDetector(_StructuredStep):
+    def detect(
+        self, clauses: list[Clause], profile: str
+    ) -> tuple[list[MissingClause], list[RejectedFinding], list[str]]:
+        result, errors = self._call(clauses=render_clause_outline(clauses), profile=profile)
+        if result is None:
+            return [], [], errors
+        kept, rejected = drop_present_clauses(result.items, clauses)
+        return kept, rejected, errors
+
+
+def findings_digest(state: dict[str, Any]) -> str:
+    """Compact JSON of verified findings for the summary, most severe first, capped."""
+    order = {"High": 0, "Medium": 1, "Low": 2}
+
+    def dump(items: list[Any], level_field: str | None) -> list[dict]:
+        rows = [i.model_dump() for i in items]
+        if level_field:
+            rows.sort(key=lambda r: order.get(r.get(level_field), 3))
+        return rows[:MAX_SUMMARY_FINDINGS]
+
+    digest = {
+        "risks": dump(state.get("risks") or [], "risk_level"),
+        "compliance": dump(state.get("compliance") or [], "severity"),
+        "missing_clauses": dump(state.get("missing_clauses") or [], "importance"),
+        "obligations": dump(state.get("obligations") or [], None),
+    }
+    return _FENCE.sub("[removed-tag]", json.dumps(digest, ensure_ascii=False, indent=1))
+
+
+class ExecutiveSummarizer(_StructuredStep):
+    def summarize(
+        self, state: dict[str, Any], profile: str
+    ) -> tuple[ExecutiveSummary | None, list[str]]:
+        return self._call(findings=findings_digest(state), profile=profile)

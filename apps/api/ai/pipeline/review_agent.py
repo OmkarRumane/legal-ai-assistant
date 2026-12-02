@@ -30,7 +30,7 @@ def batch_clauses(clauses: list[Clause], max_chars: int | None = None) -> list[l
     return batches
 
 
-_FENCE = re.compile(r"</?\s*contract\s*>", re.IGNORECASE)
+_FENCE = re.compile(r"</?\s*(contract|profile)\s*>", re.IGNORECASE)
 
 
 def render_clauses(clauses: list[Clause]) -> str:
@@ -50,7 +50,9 @@ class ClauseReviewAgent(Generic[T]):
         self.result_schema = result_schema
         self.structured_llm = llm.with_structured_output(result_schema)
 
-    def review(self, clauses: list[Clause]) -> tuple[list[Any], list[str]]:
+    def review(
+        self, clauses: list[Clause], profile: str = "Unknown"
+    ) -> tuple[list[Any], list[str]]:
         """Return (findings, errors). A failing batch is reported, not fatal."""
         findings: list[Any] = []
         errors: list[str] = []
@@ -58,7 +60,7 @@ class ClauseReviewAgent(Generic[T]):
         for index, batch in enumerate(batches, 1):
             try:
                 result = self.structured_llm.invoke(
-                    self.prompt.format(clauses=render_clauses(batch))
+                    self.prompt.format(clauses=render_clauses(batch), profile=profile)
                 )
                 findings.extend(result.findings)
             except Exception as exc:  # LLM/network/validation errors for one batch

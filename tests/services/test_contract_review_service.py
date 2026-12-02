@@ -13,6 +13,9 @@ def test_review_document_maps_pipeline_state(sample_contract):
         "obligations": [],
         "compliance": [],
         "rejected": [],
+        "missing_clauses": [],
+        "profile": None,
+        "executive_summary": None,
         "errors": ["risk: clauses C1-C2 could not be analysed (TimeoutError)"],
     }
 

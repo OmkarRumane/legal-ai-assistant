@@ -3,6 +3,11 @@
 from datetime import datetime, timezone
 from functools import lru_cache
 
+from apps.api.ai.pipeline.contract_steps import (
+    ContractClassifier,
+    ExecutiveSummarizer,
+    MissingClauseDetector,
+)
 from apps.api.ai.pipeline.graph import build_pipeline
 from apps.api.ai.pipeline.review_agent import ClauseReviewAgent
 from apps.api.ai.prompts.clause_review_prompts import (
@@ -10,11 +15,19 @@ from apps.api.ai.prompts.clause_review_prompts import (
     OBLIGATION_CLAUSE_PROMPT,
     RISK_CLAUSE_PROMPT,
 )
+from apps.api.ai.prompts.contract_profile_prompts import (
+    MISSING_CLAUSES_PROMPT,
+    PROFILE_PROMPT,
+    SUMMARY_PROMPT,
+)
 from apps.api.core.llm import get_llm
 from apps.api.db.metadata_store import load_document
 from apps.api.models.analysis import (
     ComplianceFindings,
     ContractAnalysis,
+    ContractProfile,
+    ExecutiveSummary,
+    MissingClauses,
     ObligationFindings,
     RiskFindings,
 )
@@ -37,7 +50,12 @@ class ContractReviewService:
                     "compliance": ClauseReviewAgent(
                         "compliance", COMPLIANCE_CLAUSE_PROMPT, ComplianceFindings, llm
                     ),
-                }
+                },
+                classifier=ContractClassifier("classifier", PROFILE_PROMPT, ContractProfile, llm),
+                missing_detector=MissingClauseDetector(
+                    "missing_clauses", MISSING_CLAUSES_PROMPT, MissingClauses, llm
+                ),
+                summarizer=ExecutiveSummarizer("summary", SUMMARY_PROMPT, ExecutiveSummary, llm),
             )
         )
 
@@ -50,9 +68,12 @@ class ContractReviewService:
             filename=document.get("metadata", {}).get("filename"),
             generated_at=datetime.now(timezone.utc),
             clause_count=len(state.get("clauses") or []),
+            profile=state.get("profile"),
+            executive_summary=state.get("executive_summary"),
             risks=state.get("risks") or [],
             obligations=state.get("obligations") or [],
             compliance=state.get("compliance") or [],
+            missing_clauses=state.get("missing_clauses") or [],
             rejected=state.get("rejected") or [],
             errors=state.get("errors") or [],
         )
