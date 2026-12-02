@@ -323,3 +323,37 @@ def test_redline_built_from_another_review_is_not_offered():
 
     assert "different review" in app.error[-1].value
     assert not any("changes and" in s.value for s in app.success)
+
+
+def test_question_is_answered_with_citations_and_kept_in_history():
+    answer = {
+        "question": "Can we terminate early?",
+        "answer": "Yes, on 30 days' notice under C2. Fees: $5,000.",
+        "status": "answered",
+        "citations": [
+            {"clause_id": "C2", "excerpt": "Either party may terminate on 30 days notice"}
+        ],
+        "clauses_consulted": ["C2"],
+    }
+    calls = []
+
+    def api(method, url, **kwargs):
+        calls.append((method, url.split("/api/v1", 1)[1], kwargs.get("json")))
+        return FakeAPI.response(200, answer)
+
+    with patch("requests.request", side_effect=api):
+        app = AppTest.from_file(str(UI_DIR / "pages" / "analyze.py"), default_timeout=30)
+        app.session_state["last_document_id"] = DOC_ID
+        app.run()
+        app.text_input[1].input("Can we terminate early?")
+        app.button[1].click().run()  # the form's Ask button
+
+    assert not app.exception
+    assert calls == [
+        ("POST", f"/analysis/documents/{DOC_ID}/questions", {"question": "Can we terminate early?"})
+    ]
+    text = " ".join(m.value for m in app.markdown)
+    assert "**Q: Can we terminate early?**" in text
+    assert "\\$5,000" in text  # escaped so it isn't rendered as LaTeX
+    assert "**C2**" in text
+    assert app.session_state["qa"][DOC_ID][0]["status"] == "answered"

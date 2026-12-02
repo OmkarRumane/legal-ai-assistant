@@ -175,7 +175,7 @@ def drop_present_clauses(
     return kept, rejected
 
 
-_FENCE = re.compile(r"</?\s*(contract|findings|profile)\s*>", re.IGNORECASE)
+_FENCE = re.compile(r"</?\s*(contract|findings|profile|question)\s*>", re.IGNORECASE)
 
 
 def strip_fences(text: str) -> str:
@@ -187,7 +187,7 @@ def render_clause_outline(clauses: list[Clause], preview_chars: int = 160) -> st
     lines = []
     for c in clauses:
         preview = re.sub(r"\s+", " ", c.text)[:preview_chars]
-        lines.append(f"[{c.clause_id}] {c.heading} :: {preview}")
+        lines.append(f"[{c.clause_id}] {c.heading}" + (f" :: {preview}" if preview else ""))
     return _FENCE.sub("[removed-tag]", "\n".join(lines))
 
 

@@ -1,26 +1,23 @@
 from datetime import datetime, timezone
-from apps.api.utils.file_utils import save_uploaded_file
-from apps.api.models.document import DocumentMetadata
-from apps.api.ai.loaders.pdf_loader import load_pdf_text
+
 from apps.api.ai.loaders.docx_loader import load_docx_text
 from apps.api.ai.loaders.excel_loader import load_excel_text
-from apps.api.services.embedding_service import EmbeddingService
+from apps.api.ai.loaders.pdf_loader import load_pdf_text
 from apps.api.db.metadata_store import save_document
+from apps.api.models.document import DocumentMetadata
+from apps.api.utils.file_utils import save_uploaded_file
 
 SUPPORTED_EXTENSIONS = {"pdf", "docx", "xlsx"}
 
 
 class DocumentService:
-
     @staticmethod
     def process_document(file):
         extension = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
 
         # Validate before writing anything to disk
         if extension not in SUPPORTED_EXTENSIONS:
-            raise ValueError(
-                f"Unsupported file format '.{extension}'. Supported: PDF, DOCX, XLSX"
-            )
+            raise ValueError(f"Unsupported file format '.{extension}'. Supported: PDF, DOCX, XLSX")
 
         file_path, document_id = save_uploaded_file(file)
 
@@ -45,15 +42,10 @@ class DocumentService:
             file_type=extension,
             uploaded_at=datetime.now(timezone.utc),
             size_kb=round(len(text.encode("utf-8")) / 1024, 2),
-            page_count=page_count
+            page_count=page_count,
         )
 
-        # Keep the full text first so the clause-by-clause pipeline can review this document,
-        # then index it for the question-based (retrieval) analysis
+        # Keep the full text: reviews, questions and redlines all work from it
         save_document(document_id, metadata.model_dump(mode="json"), text)
-        EmbeddingService().embed_document(document_id, text)
 
-        return {
-            "metadata": metadata,
-            "text": text
-        }
+        return {"metadata": metadata, "text": text}

@@ -30,7 +30,7 @@ def batch_clauses(clauses: list[Clause], max_chars: int | None = None) -> list[l
     return batches
 
 
-_FENCE = re.compile(r"</?\s*(contract|profile)\s*>", re.IGNORECASE)
+_FENCE = re.compile(r"</?\s*(contract|profile|question)\s*>", re.IGNORECASE)
 
 
 def render_clauses(clauses: list[Clause]) -> str:

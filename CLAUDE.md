@@ -1,12 +1,14 @@
 # AI Legal Assistant
 
-AI contract analysis: upload a contract (PDF/DOCX/XLSX), then three LLM agents report
-**risks**, **obligations** and **compliance** issues, plus an executive-summary report.
+AI contract review: upload a contract (PDF/DOCX/XLSX), then LangGraph agents review every clause
+(risks, obligations, compliance, missing clauses, playbook), write an executive summary, answer
+questions with cited clauses, and produce a redlined Word file.
 
 ## Stack
 - **API:** FastAPI (`apps/api`), Pydantic v2, settings from `.env` via `apps/api/core/config.py`
 - **LLM:** Groq `qwen/qwen3-32b` through `langchain-groq`
-- **Retrieval:** chunking (`ai/chunking/legal_chunker.py`) → MiniLM embeddings → FAISS in `data/vector_db`
+- **Clauses:** `ai/chunking/clause_extractor.py` splits contracts deterministically. There are no embeddings or vector store:
+  contracts are small enough for the model to pick clauses from a one-line outline
 - **UI:** Streamlit (`apps/ui`), which calls the API at `http://localhost:8000/api/v1`
 - **Package manager:** `uv` (Python ≥ 3.10)
 
@@ -23,8 +25,7 @@ relative to the working directory. `python apps/api/main.py` from inside `apps/a
 
 ## Request flow
 ```
-POST /documents/upload → DocumentService → loader (pdf/docx/xlsx) → EmbeddingService
-                       → chunk_legal_text → VectorStore (FAISS, data/vector_db)
+POST /documents/upload → DocumentService → loader (pdf/docx/xlsx)
                        → metadata_store.save_document (full text, data/processed/<id>.json)
 POST /analysis/documents/{id}/jobs → background job (services/jobs.py); poll GET /jobs/{job_id} for
                        progress, then GET /analysis/documents/{id} for the saved result
@@ -37,8 +38,8 @@ POST /redlines/documents/{id}/jobs → background job; then GET /redlines/docume
 POST /redlines/documents/{id} → (blocking) RedlineService: latest saved review → RedlineDrafter (LLM edits per clause,
                        anchored + verified) → utils/docx_redline (tracked changes + comments) → .docx
 GET/PUT/DELETE /playbook → view, save or reset the company playbook (standard + fallback positions)
-POST /analysis/        → (legacy, question-based) AnalysisService → agents on top-k chunks → Groq
-POST /reports/generate → ReportService → AnalysisService + executive summary → LegalReport
+POST /analysis/documents/{id}/questions → QuestionService → QuestionAnswerer: pick clauses from outline
+                       (long contracts) → answer with citations → verify quotes → status answered/not_in_contract/unverified
 ```
 
 ## Layout
@@ -46,11 +47,10 @@ POST /reports/generate → ReportService → AnalysisService + executive summary
 |---|---|
 | `apps/api/api/v1/routes/` | HTTP routes only. Keep them thin and call services |
 | `apps/api/services/` | Business logic; `jobs.py` runs slow work in a background thread pool with progress (in memory: lost on restart, results are on disk) |
-| `apps/api/ai/pipeline/` | Agent pipeline: `graph.py` (LangGraph), `review_agent.py`, `contract_steps.py` (classifier, missing clauses, summary), `playbook_reviewer.py`, `redline_drafter.py`, `verifier.py` |
-| `apps/api/ai/agents/` | Legacy question-based agents, subclassing `BaseLegalAgent` |
+| `apps/api/ai/pipeline/` | Agent pipeline: `graph.py` (LangGraph), `review_agent.py`, `contract_steps.py` (classifier, missing clauses, summary), `playbook_reviewer.py`, `redline_drafter.py`, `question_answerer.py`, `verifier.py` |
 | `apps/api/ai/prompts/` | Prompt templates, one module per agent |
 | `apps/api/models/` | Pydantic models for API input and output |
-| `apps/api/db/` | Vector store (FAISS), `metadata_store.py` (document text, latest review, original upload by id), `playbook_store.py` |
+| `apps/api/db/` | `metadata_store.py` (document text, latest review, latest redline, original upload by id), `playbook_store.py` |
 | `apps/api/playbooks/` | Built-in default playbook (JSON). A user's saved playbook lives in `data/playbook.json` |
 | `apps/api/utils/docx_redline.py` | Writes Word tracked changes (`w:ins`/`w:del`) and comments; `text_utils.find_span` locates quotes |
 | `apps/api/core/llm.py` | Shared `get_llm()` client. Use it instead of building `ChatGroq` per request |
@@ -59,13 +59,13 @@ POST /reports/generate → ReportService → AnalysisService + executive summary
 
 ## Rules
 - **Never read, print or commit `.env`.** Secrets come from `.env` (template: `.env.example`).
-- **Never commit runtime data:** `data/uploads/`, `data/vector_db/`, `data/processed/`, `data/playbook.json`.
-- **Mock LLM and embedding calls in tests.** Tests must run offline and must not need a Groq key.
+- **Never commit runtime data:** `data/uploads/`, `data/processed/`, `data/playbook.json`.
+- **Mock LLM calls in tests.** Tests must run offline and must not need a Groq key.
 - **New agent = agent + prompt + schema + test + wiring.** Use the `new-legal-agent` skill.
 - LLM output that the code consumes should be validated with a Pydantic model, not passed on as a raw string.
 - Contract text and anything the model wrote from it is untrusted: fence it in prompts
-  (`<contract>`, `<profile>`, `<findings>`, with tags stripped) and pass it through `md_escape` in the UI.
-- Prefer one shared `VectorStore` and LLM client over building new ones per request.
+  (`<contract>`, `<profile>`, `<findings>`, `<question>`, with tags stripped) and pass it through `md_escape` in the UI.
+- Use the shared `get_llm()` client; don't build an LLM client per request.
 - Use timezone-aware datetimes: `datetime.now(timezone.utc)`, not `datetime.utcnow()`.
 - Commits follow Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`, `docs:`, `refactor:`).
 - Line endings: the repo stores LF and Windows checkouts use `core.autocrlf=true`. Don't mass-convert files.
@@ -78,16 +78,12 @@ The main session plans and decides. Delegate to sub-agents in `.claude/agents/`:
 - `security-auditor`: uploads, deserialization, secrets and dependency risks
 
 ## Known gaps / roadmap
-Done: clause-by-clause pipeline with structured output, citation verifier, classifier,
-missing-clause detection, Indian-law compliance checks, playbook checks and executive summary
-(`/analysis/documents/{id}`); redlined Word file with tracked changes (`/redlines/documents/{id}`);
-both run as background jobs with live progress in the UI.
-1. Legacy `/analysis/` and `/reports/generate` still use top-k retrieval over ALL documents and
-   unparsed text. Move reports onto `ContractAnalysis` and retire the legacy agents.
-2. Legacy agents rebuild vector stores and embedding models per request. Cache or remove them.
-3. Next: contract-type-specific checklists, multiple named playbooks, keeping run-level
-   formatting when redlining a paragraph (currently simplified to the first run's format).
-4. Jobs are in-process and in-memory: fine for one local API process; a multi-worker
+Done: clause-by-clause review (risks, obligations, compliance, missing clauses, playbook,
+Indian-law checks, executive summary) with a citation verifier; contract Q&A with verified
+citations; redlined Word file; background jobs with live progress in the UI.
+1. **No authentication.** Anyone who can reach the API can read uploads and edit the playbook. Add auth
+   before any deployment beyond localhost.
+2. Jobs are in-process and in-memory: fine for one local API process. A multi-worker
    deployment needs a shared queue (e.g. Redis + RQ/Celery).
-5. Empty stubs: `core/security.py`, `models/query.py`,
-   `ui/components/documents_viewer.py`.
+3. Next: contract-type-specific checklists, multiple named playbooks, OCR for scanned PDFs,
+   an evaluation set of real contracts to measure accuracy.
