@@ -2,6 +2,7 @@ import json
 
 import streamlit as st
 from components.analysis_view import (
+    create_redline,
     run_review,
     show_playbook,
     show_profile_and_summary,
@@ -55,3 +56,42 @@ if data:
         file_name=f"{name}_review.json",
         mime="application/json",
     )
+
+    st.divider()
+    st.subheader("📝 Redlined Word file")
+    st.caption(
+        "Tracked changes and margin comments that fix the playbook gaps, High/Medium risks and "
+        "compliance issues, plus proposed missing clauses. Open it in Word or Google Docs and "
+        "accept or reject each change. A DOCX upload is marked up directly; a PDF or Excel "
+        "upload is first rebuilt as a plain Word document."
+    )
+    if st.button("Create redlined Word file"):
+        created = create_redline(data["document_id"])
+        if created:
+            st.session_state["redline"] = (data["document_id"], *created)
+
+    redline = st.session_state.get("redline")
+    if redline and redline[0] == data["document_id"]:
+        _, content, stats = redline
+        st.success(
+            f"{stats.get('edits_applied', 0)} changes and {stats.get('clauses_added', 0)} new "
+            "clauses drafted."
+        )
+        for note in stats.get("errors", []):
+            st.warning(note)
+        if stats.get("not_placed") or stats.get("skipped"):
+            with st.expander("Changes that could not be placed"):
+                st.write(
+                    f"{stats.get('not_placed', 0)} drafted changes could not be located in the file."
+                )
+                for note in stats.get("skipped", []):
+                    st.write(f"- {note}")
+                hidden = stats.get("skipped_total", 0) - len(stats.get("skipped", []))
+                if hidden > 0:
+                    st.write(f"…and {hidden} more.")
+        st.download_button(
+            "⬇️ Download redlined contract (.docx)",
+            data=content,
+            file_name=f"{name}_redline.docx",
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )

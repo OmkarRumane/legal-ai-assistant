@@ -22,7 +22,7 @@ from apps.api.ai.prompts.contract_profile_prompts import (
     SUMMARY_PROMPT,
 )
 from apps.api.core.llm import get_llm
-from apps.api.db.metadata_store import load_document
+from apps.api.db.metadata_store import load_document, save_analysis
 from apps.api.models.analysis import (
     ComplianceFindings,
     ContractAnalysis,
@@ -65,7 +65,7 @@ class ContractReviewService:
         """Raises DocumentNotFoundError if the document was never uploaded."""
         document = load_document(document_id)
         state = self.pipeline.invoke({"text": document["text"], "errors": []})
-        return ContractAnalysis(
+        analysis = ContractAnalysis(
             document_id=document_id,
             filename=document.get("metadata", {}).get("filename"),
             generated_at=datetime.now(timezone.utc),
@@ -81,6 +81,8 @@ class ContractReviewService:
             rejected=state.get("rejected") or [],
             errors=state.get("errors") or [],
         )
+        save_analysis(document_id, analysis.model_dump_json())
+        return analysis
 
 
 @lru_cache(maxsize=1)

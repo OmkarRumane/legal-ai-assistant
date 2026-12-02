@@ -230,3 +230,27 @@ def test_blank_cells_are_not_saved_as_nan():
             "applies_to": [],
         }
     ]
+
+
+def test_reports_page_creates_redline_download():
+    review = MagicMock(status_code=200)
+    review.json.return_value = ANALYSIS
+    redline = MagicMock(status_code=200, content=b"PK-docx")
+    redline.headers = {
+        "X-Redline-Stats": '{"edits_applied": 3, "clauses_added": 1, "not_placed": 1, '
+        '"skipped": ["C9: x"], "errors": []}'
+    }
+
+    def post(url, **kwargs):
+        return redline if "/redlines/" in url else review
+
+    with patch("requests.post", side_effect=post) as posted:
+        app = AppTest.from_file(str(UI_DIR / "pages" / "reports.py"), default_timeout=30)
+        app.session_state["last_document_id"] = DOC_ID
+        app.run()
+        next(b for b in app.button if b.label == "Generate report").click().run()
+        next(b for b in app.button if b.label == "Create redlined Word file").click().run()
+
+    assert not app.exception
+    assert posted.call_args.args[0].endswith(f"/redlines/documents/{DOC_ID}")
+    assert "3 changes and 1 new clauses drafted." in app.success[-1].value
