@@ -5,7 +5,7 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("⚖️ AI Legal Assistant")
+st.title("⚖️ AI Legal Assistant....")
 st.caption("Contract Risk, Obligations & Compliance Analysis")
 
 st.markdown("""
