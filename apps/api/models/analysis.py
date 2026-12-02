@@ -54,8 +54,44 @@ class ComplianceFindings(BaseModel):
     findings: list[ComplianceFinding] = Field(default_factory=list)
 
 
+class Party(BaseModel):
+    name: str
+    role: str = Field(description="Role in the contract, e.g. Client, Vendor, Employer, Licensor")
+
+
+class ContractProfile(BaseModel):
+    contract_type: str = Field(description="e.g. Master Services Agreement, NDA, Lease, Employment")
+    summary: str = Field(description="One sentence on what the contract is for")
+    parties: list[Party] = Field(default_factory=list)
+    governing_law: Optional[str] = Field(None, description="As stated in the text, else null")
+    jurisdiction: Optional[str] = Field(
+        None, description="Courts or arbitration seat as stated in the text, else null"
+    )
+    effective_date: Optional[str] = None
+    term: Optional[str] = Field(None, description="Duration / renewal as stated, else null")
+
+
+class MissingClause(BaseModel):
+    clause_name: str = Field(description="Standard clause that is absent, e.g. 'Force Majeure'")
+    importance: Severity
+    why_it_matters: str
+    suggested_wording: str = Field(description="Short starting point for a lawyer to adapt")
+
+
+class MissingClauses(BaseModel):
+    items: list[MissingClause] = Field(default_factory=list)
+
+
+class ExecutiveSummary(BaseModel):
+    overall_risk: Severity
+    summary: str = Field(description="5-8 sentence plain-English overview for a decision maker")
+    key_actions: list[str] = Field(
+        default_factory=list, description="3-6 concrete next steps, most important first"
+    )
+
+
 class RejectedFinding(BaseModel):
-    category: Literal["risk", "obligation", "compliance"]
+    category: Literal["risk", "obligation", "compliance", "missing_clause"]
     clause_id: str
     excerpt: str
     reason: str
@@ -66,9 +102,12 @@ class ContractAnalysis(BaseModel):
     filename: Optional[str] = None
     generated_at: datetime
     clause_count: int
+    profile: Optional[ContractProfile] = None
+    executive_summary: Optional[ExecutiveSummary] = None
     risks: list[RiskFinding]
     obligations: list[ObligationFinding]
     compliance: list[ComplianceFinding]
+    missing_clauses: list[MissingClause] = Field(default_factory=list)
     rejected: list[RejectedFinding] = Field(
         default_factory=list,
         description="Findings dropped by the verifier because their quote was not in the contract",

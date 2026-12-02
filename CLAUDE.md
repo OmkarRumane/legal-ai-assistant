@@ -27,8 +27,10 @@ POST /documents/upload → DocumentService → loader (pdf/docx/xlsx) → Embedd
                        → chunk_legal_text → VectorStore (FAISS, data/vector_db)
                        → metadata_store.save_document (full text, data/processed/<id>.json)
 POST /analysis/documents/{id} → ContractReviewService → LangGraph pipeline (ai/pipeline/graph.py):
-                       extract_clauses → risk | obligation | compliance review (parallel, every clause,
-                       Pydantic structured output) → verify (drop findings whose quote isn't in the text)
+                       extract_clauses → classify (type, parties, governing law)
+                       → risk | obligation | compliance review (parallel, every clause, Pydantic output)
+                         + missing_clauses → verify (drop findings whose quote isn't in the text)
+                       → summarize (executive summary from verified findings only)
 POST /analysis/        → (legacy, question-based) AnalysisService → agents on top-k chunks → Groq
 POST /reports/generate → ReportService → AnalysisService + executive summary → LegalReport
 ```
@@ -38,13 +40,14 @@ POST /reports/generate → ReportService → AnalysisService + executive summary
 |---|---|
 | `apps/api/api/v1/routes/` | HTTP routes only. Keep them thin and call services |
 | `apps/api/services/` | Business logic |
-| `apps/api/ai/pipeline/` | Agent pipeline: `graph.py` (LangGraph), `review_agent.py`, `verifier.py` |
+| `apps/api/ai/pipeline/` | Agent pipeline: `graph.py` (LangGraph), `review_agent.py`, `contract_steps.py` (classifier, missing clauses, summary), `verifier.py` |
 | `apps/api/ai/agents/` | Legacy question-based agents, subclassing `BaseLegalAgent` |
 | `apps/api/ai/prompts/` | Prompt templates, one module per agent |
 | `apps/api/models/` | Pydantic models for API input and output |
 | `apps/api/db/` | Vector store (FAISS) and `metadata_store.py` (document text by id) |
 | `apps/api/core/llm.py` | Shared `get_llm()` client. Use it instead of building `ChatGroq` per request |
-| `tests/` | pytest. Mirrors `apps/api` (`tests/services`, `tests/ai`, …) |
+| `apps/ui/components/` | Shared Streamlit views; `report_markdown.py` has `md_escape` for any model/contract text shown as Markdown |
+| `tests/` | pytest. Mirrors `apps/api` (`tests/services`, `tests/ai`, …); `tests/ui` uses Streamlit `AppTest` |
 
 ## Rules
 - **Never read, print or commit `.env`.** Secrets come from `.env` (template: `.env.example`).
@@ -52,6 +55,8 @@ POST /reports/generate → ReportService → AnalysisService + executive summary
 - **Mock LLM and embedding calls in tests.** Tests must run offline and must not need a Groq key.
 - **New agent = agent + prompt + schema + test + wiring.** Use the `new-legal-agent` skill.
 - LLM output that the code consumes should be validated with a Pydantic model, not passed on as a raw string.
+- Contract text and anything the model wrote from it is untrusted: fence it in prompts
+  (`<contract>`, `<profile>`, `<findings>`, with tags stripped) and pass it through `md_escape` in the UI.
 - Prefer one shared `VectorStore` and LLM client over building new ones per request.
 - Use timezone-aware datetimes: `datetime.now(timezone.utc)`, not `datetime.utcnow()`.
 - Commits follow Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`, `docs:`, `refactor:`).
@@ -65,12 +70,13 @@ The main session plans and decides. Delegate to sub-agents in `.claude/agents/`:
 - `security-auditor`: uploads, deserialization, secrets and dependency risks
 
 ## Known gaps / roadmap
-Done: clause-by-clause pipeline with structured output and a citation verifier (`/analysis/documents/{id}`).
+Done: clause-by-clause pipeline with structured output, citation verifier, classifier,
+missing-clause detection, Indian-law compliance checks and executive summary (`/analysis/documents/{id}`).
 1. Legacy `/analysis/` and `/reports/generate` still use top-k retrieval over ALL documents and
    unparsed text. Move reports onto `ContractAnalysis` and retire the legacy agents.
 2. Legacy agents rebuild vector stores and embedding models per request. Cache or remove them.
-3. Next pipeline nodes: classifier (contract type, parties, governing law), Indian-law agent,
-   playbook checks, missing-clause detection, redline suggestions, executive summary.
+3. Next pipeline nodes: playbook checks (user's standard positions), redline suggestions
+   (DOCX with tracked changes), contract-type-specific checklists.
 4. Run the pipeline as a background job with progress; long contracts take a while.
 5. Empty stubs: `core/security.py`, `models/query.py`, `utils/text_utils.py`,
    `ui/components/documents_viewer.py`.

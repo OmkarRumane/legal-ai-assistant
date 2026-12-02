@@ -1,6 +1,6 @@
-import pandas as pd
 import requests
 import streamlit as st
+from components.analysis_view import run_review, show_analysis
 
 API_URL = "http://localhost:8000/api/v1"
 
@@ -9,8 +9,9 @@ st.header("🔍 Contract Analysis")
 # --- Full clause-by-clause review (agent pipeline) ---------------------------------
 st.subheader("📑 Full contract review")
 st.caption(
-    "Every clause is reviewed by the risk, obligation and compliance agents in parallel. "
-    "Findings whose quotes can't be found in the contract are removed."
+    "The contract is classified, then every clause is reviewed by the risk, obligation and "
+    "compliance agents in parallel, missing clauses are flagged, findings whose quotes can't be "
+    "found in the contract are removed, and an executive summary is written."
 )
 
 document_id = st.text_input(
@@ -22,52 +23,16 @@ if st.session_state.get("last_document_name"):
     st.caption(f"Last uploaded: {st.session_state['last_document_name']}")
 
 
-def show_findings(title: str, findings: list[dict], columns: list[str]) -> None:
-    st.markdown(f"#### {title} ({len(findings)})")
-    if findings:
-        st.dataframe(pd.DataFrame(findings)[columns], use_container_width=True, hide_index=True)
-    else:
-        st.write("None found.")
-
-
 if st.button("Review whole contract", type="primary"):
     if not document_id.strip():
         st.warning("Upload a document first or paste its document ID.")
     else:
-        with st.spinner("Agents are reviewing every clause… this can take a minute."):
-            response = requests.post(
-                f"{API_URL}/analysis/documents/{document_id.strip()}", timeout=600
-            )
-
-        if response.status_code == 200:
-            data = response.json()
-            st.success(f"Reviewed {data['clause_count']} clauses of {data.get('filename') or 'the document'}.")
-
-            show_findings(
-                "⚠️ Risks",
-                data["risks"],
-                ["clause_id", "risk_level", "risk_type", "excerpt", "explanation", "recommendation"],
-            )
-            show_findings(
-                "📅 Obligations",
-                data["obligations"],
-                ["clause_id", "obligated_party", "obligation", "deadline", "penalty", "excerpt"],
-            )
-            show_findings(
-                "📜 Compliance",
-                data["compliance"],
-                ["clause_id", "severity", "regulation", "issue", "recommendation", "excerpt"],
-            )
-
-            if data["rejected"]:
-                with st.expander(f"🚫 {len(data['rejected'])} findings removed by the verifier"):
-                    st.dataframe(pd.DataFrame(data["rejected"]), use_container_width=True, hide_index=True)
-            for error in data["errors"]:
-                st.warning(error)
-        elif response.status_code == 404:
-            st.error("Document not found. Upload it again on the Upload page.")
-        else:
-            st.error(response.text)
+        data = run_review(document_id.strip())
+        if data:
+            show_analysis(data)
+elif st.session_state.get("last_analysis", {}).get("document_id") == document_id.strip():
+    st.caption("Showing the last review. Click the button to run it again.")
+    show_analysis(st.session_state["last_analysis"])
 
 st.divider()
 

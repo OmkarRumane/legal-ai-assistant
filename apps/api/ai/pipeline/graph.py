@@ -1,42 +1,66 @@
 """LangGraph pipeline for full-contract review.
 
-    extract_clauses ─┬─> risk_review ───────┐
-                     ├─> obligation_review ─┼─> verify ─> END
-                     └─> compliance_review ─┘
+                                ┌─> risk_review ─────────┐
+    extract_clauses ─> classify ┼─> obligation_review ───┤
+                                ├─> compliance_review ───┼─> verify ─> summarize ─> END
+                                └─> missing_clauses ─────┘
 
-The three review agents run in parallel (same superstep) over every clause, then the
-verifier drops findings whose quotes are not in the contract.
+- classify: contract type, parties, governing law (fed to every reviewer as context)
+- the reviewers run in parallel (same superstep) over every clause
+- missing_clauses: standard clauses this type of contract should have but doesn't
+- verify: drops findings whose quotes are not in the contract
+- summarize: executive summary built only from the verified findings
+
+classifier, missing-clause detector and summarizer are optional so the core review still
+works (and tests stay small) without them.
 """
 
 import operator
-from typing import Annotated, Any, Protocol, TypedDict
+from typing import Annotated, Any, Optional, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from apps.api.ai.chunking.clause_extractor import extract_clauses
+from apps.api.ai.pipeline.contract_steps import profile_to_text
 from apps.api.ai.pipeline.verifier import verify_findings
-from apps.api.models.analysis import Clause, RejectedFinding
+from apps.api.models.analysis import (
+    Clause,
+    ContractProfile,
+    ExecutiveSummary,
+    MissingClause,
+    RejectedFinding,
+)
 
 
 class Reviewer(Protocol):
-    def review(self, clauses: list[Clause]) -> tuple[list[Any], list[str]]: ...
+    def review(
+        self, clauses: list[Clause], profile: str = "Unknown"
+    ) -> tuple[list[Any], list[str]]: ...
 
 
 class PipelineState(TypedDict, total=False):
     text: str
     clauses: list[Clause]
+    profile: Optional[ContractProfile]
     risks: list[Any]
     obligations: list[Any]
     compliance: list[Any]
-    rejected: list[RejectedFinding]
-    # Written by the parallel branches, so it needs a reducer to merge them
+    missing_clauses: list[MissingClause]
+    executive_summary: Optional[ExecutiveSummary]
+    # Written by parallel branches (and later steps), so they need reducers to merge
+    rejected: Annotated[list[RejectedFinding], operator.add]
     errors: Annotated[list[str], operator.add]
 
 
 REVIEW_KEYS = {"risk": "risks", "obligation": "obligations", "compliance": "compliance"}
 
 
-def build_pipeline(reviewers: dict[str, Reviewer]):
+def build_pipeline(
+    reviewers: dict[str, Reviewer],
+    classifier: Any = None,
+    missing_detector: Any = None,
+    summarizer: Any = None,
+):
     """reviewers maps 'risk' / 'obligation' / 'compliance' to an agent with .review()."""
     missing = set(REVIEW_KEYS) - set(reviewers)
     if missing:
@@ -48,15 +72,33 @@ def build_pipeline(reviewers: dict[str, Reviewer]):
             return {"clauses": [], "errors": ["No clauses could be extracted from the document"]}
         return {"clauses": clauses}
 
+    def classify(state: PipelineState) -> dict:
+        clauses = state.get("clauses") or []
+        if classifier is None or not clauses:
+            return {"profile": None}
+        profile, errors = classifier.classify(clauses)
+        return {"profile": profile, "errors": errors}
+
     def make_review_node(category: str):
         def node(state: PipelineState) -> dict:
             clauses = state.get("clauses") or []
             if not clauses:
                 return {REVIEW_KEYS[category]: []}
-            findings, errors = reviewers[category].review(clauses)
+            findings, errors = reviewers[category].review(
+                clauses, profile=profile_to_text(state.get("profile"))
+            )
             return {REVIEW_KEYS[category]: findings, "errors": errors}
 
         return node
+
+    def find_missing(state: PipelineState) -> dict:
+        clauses = state.get("clauses") or []
+        if missing_detector is None or not clauses:
+            return {"missing_clauses": []}
+        items, rejected, errors = missing_detector.detect(
+            clauses, profile_to_text(state.get("profile"))
+        )
+        return {"missing_clauses": items, "rejected": rejected, "errors": errors}
 
     def verify(state: PipelineState) -> dict:
         clauses = state.get("clauses") or []
@@ -69,15 +111,27 @@ def build_pipeline(reviewers: dict[str, Reviewer]):
         update["rejected"] = rejected
         return update
 
+    def summarize(state: PipelineState) -> dict:
+        if summarizer is None or not state.get("clauses"):
+            return {"executive_summary": None}
+        summary, errors = summarizer.summarize(state, profile_to_text(state.get("profile")))
+        return {"executive_summary": summary, "errors": errors}
+
+    branches = [f"{c}_review" for c in REVIEW_KEYS] + ["missing_clauses"]
+
     graph = StateGraph(PipelineState)
     graph.add_node("extract_clauses", extract)
+    graph.add_node("classify", classify)
+    graph.add_node("missing_clauses", find_missing)
     graph.add_node("verify", verify)
+    graph.add_node("summarize", summarize)
     graph.add_edge(START, "extract_clauses")
+    graph.add_edge("extract_clauses", "classify")
     for category in REVIEW_KEYS:
-        node_name = f"{category}_review"
-        graph.add_node(node_name, make_review_node(category))
-        graph.add_edge("extract_clauses", node_name)
-    # verify waits for all three review branches
-    graph.add_edge([f"{c}_review" for c in REVIEW_KEYS], "verify")
-    graph.add_edge("verify", END)
+        graph.add_node(f"{category}_review", make_review_node(category))
+    for branch in branches:
+        graph.add_edge("classify", branch)
+    graph.add_edge(branches, "verify")  # waits for every branch
+    graph.add_edge("verify", "summarize")
+    graph.add_edge("summarize", END)
     return graph.compile()
