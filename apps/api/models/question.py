@@ -4,24 +4,31 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from apps.api.models.common import LLMOutput
+
 
 class QuestionRequest(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
 
 
-class RelevantClauses(BaseModel):
+class RelevantClauses(LLMOutput):
     clause_ids: list[str] = Field(
-        default_factory=list, description="Up to 6 clause ids most relevant to the question"
+        default_factory=list,
+        description="Up to 6 clause ids most relevant to the question",
     )
 
 
-class Citation(BaseModel):
+class Citation(LLMOutput):
     clause_id: str
-    excerpt: str = Field(description="Exact quote (one sentence or less) supporting the answer")
+    excerpt: str = Field(
+        description="Exact quote (one sentence or less) supporting the answer"
+    )
 
 
-class DraftAnswer(BaseModel):
-    answer: str = Field(description="Plain-English answer based only on the clauses given")
+class DraftAnswer(LLMOutput):
+    answer: str = Field(
+        description="Plain-English answer based only on the clauses given"
+    )
     answered_from_contract: bool = Field(
         description="False if the clauses do not answer the question"
     )

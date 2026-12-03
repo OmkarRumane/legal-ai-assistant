@@ -4,26 +4,30 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from apps.api.models.common import LLMOutput
 
-class ClauseEdit(BaseModel):
+
+class ClauseEdit(LLMOutput):
     original: str = Field(
         description="A whole sentence copied EXACTLY from the clause, to be replaced or deleted"
     )
-    replacement: str = Field(description="The sentence as it should read; empty to delete it")
+    replacement: str = Field(
+        description="The sentence as it should read; empty to delete it"
+    )
     reason: str = Field(description="One sentence on why, for the margin comment")
 
 
-class ClauseEdits(BaseModel):
+class ClauseEdits(LLMOutput):
     edits: list[ClauseEdit] = Field(default_factory=list)
 
 
-class NewClause(BaseModel):
+class NewClause(LLMOutput):
     heading: str
     text: str
     reason: str = Field(description="One sentence on why this clause is proposed")
 
 
-class NewClauses(BaseModel):
+class NewClauses(LLMOutput):
     clauses: list[NewClause] = Field(default_factory=list)
 
 
@@ -64,4 +68,6 @@ class RedlineDownload(BaseModel):
 
     filename: str
     stats: RedlineStats
-    review_generated_at: datetime = Field(description="Which review the redline was built from")
+    review_generated_at: datetime = Field(
+        description="Which review the redline was built from"
+    )

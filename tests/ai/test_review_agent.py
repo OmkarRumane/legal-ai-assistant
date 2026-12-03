@@ -1,12 +1,23 @@
 from unittest.mock import MagicMock
 
+import pytest
+
 from apps.api.ai.pipeline import review_agent
 from apps.api.ai.pipeline.review_agent import ClauseReviewAgent, batch_clauses
+from apps.api.core import llm as core_llm
 from apps.api.models.analysis import Clause, RiskFinding, RiskFindings
 
 
+@pytest.fixture(autouse=True)
+def no_retry_delay(monkeypatch):
+    monkeypatch.setattr(core_llm, "RETRY_DELAY_SECONDS", 0)
+
+
 def make_clauses(n: int, size: int = 100) -> list[Clause]:
-    return [Clause(clause_id=f"C{i}", heading=f"{i}. H", text="x" * size) for i in range(1, n + 1)]
+    return [
+        Clause(clause_id=f"C{i}", heading=f"{i}. H", text="x" * size)
+        for i in range(1, n + 1)
+    ]
 
 
 def finding(clause_id: str) -> RiskFinding:
@@ -38,7 +49,9 @@ def test_every_batch_is_reviewed_with_structured_output(monkeypatch):
     agent = ClauseReviewAgent("risk", "Review:\n{clauses}", RiskFindings, llm)
     findings, errors = agent.review(make_clauses(3))
 
-    llm.with_structured_output.assert_called_once_with(RiskFindings)
+    llm.with_structured_output.assert_called_once_with(
+        RiskFindings, method="json_schema", strict=True
+    )
     assert structured.invoke.call_count == 2
     first_prompt = structured.invoke.call_args_list[0].args[0]
     assert "[C1] 1. H" in first_prompt and "[C3]" not in first_prompt
@@ -49,7 +62,10 @@ def test_every_batch_is_reviewed_with_structured_output(monkeypatch):
 def test_failed_batch_is_reported_not_fatal(monkeypatch):
     monkeypatch.setattr(review_agent, "MAX_BATCH_CHARS", 250)
     llm = MagicMock()
+    # invoke_with_retry asks once more on failure, so a batch is only reported failed once
+    # both the original call and its retry fail.
     llm.with_structured_output.return_value.invoke.side_effect = [
+        TimeoutError("groq timeout"),
         TimeoutError("groq timeout"),
         RiskFindings(findings=[finding("C3")]),
     ]

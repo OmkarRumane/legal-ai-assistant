@@ -11,6 +11,7 @@ from typing import Any
 from loguru import logger
 
 from apps.api.ai.pipeline.review_agent import render_clauses
+from apps.api.core.llm import invoke_with_retry, structured_output
 from apps.api.models.analysis import (
     Clause,
     ContractProfile,
@@ -21,7 +22,13 @@ from apps.api.models.analysis import (
 
 PROFILE_MAX_CHARS = 6000
 PROFILE_KEY_CLAUSE_CHARS = 3000
-MAX_SUMMARY_FINDINGS = 40
+# The summary digest is one call, so an oversized one doesn't just run slow - a low-tier Groq
+# account has a small per-minute token budget shared by the whole review, and a single request
+# over that budget fails outright (413 Payload Too Large) no matter how many times it's retried.
+# The summary only needs the gist of the worst issues (already sorted most-severe-first), not
+# every finding verbatim, so both the count per category and each field's length are capped.
+MAX_SUMMARY_FINDINGS = 8
+MAX_SUMMARY_FIELD_CHARS = 160
 
 _KEY_CLAUSE = re.compile(
     r"govern|applicable law|jurisdiction|arbitrat|\bterm\b|effective date|commence",
@@ -33,11 +40,12 @@ class _StructuredStep:
     def __init__(self, name: str, prompt: str, schema: type, llm: Any):
         self.name = name
         self.prompt = prompt
-        self.structured_llm = llm.with_structured_output(schema)
+        self.structured_llm = structured_output(llm, schema)
 
     def _call(self, **fields: str) -> tuple[Any, list[str]]:
         try:
-            return self.structured_llm.invoke(self.prompt.format(**fields)), []
+            prompt = self.prompt.format(**fields)
+            return invoke_with_retry(self.structured_llm, prompt), []
         except Exception as exc:  # LLM/network/validation error
             logger.warning(f"{self.name} step failed: {exc}")
             return None, [f"{self.name}: step failed ({type(exc).__name__})"]
@@ -93,7 +101,9 @@ def select_profile_clauses(clauses: list[Clause]) -> list[Clause]:
 
 
 class ContractClassifier(_StructuredStep):
-    def classify(self, clauses: list[Clause]) -> tuple[ContractProfile | None, list[str]]:
+    def classify(
+        self, clauses: list[Clause]
+    ) -> tuple[ContractProfile | None, list[str]]:
         return self._call(clauses=render_clauses(select_profile_clauses(clauses)))
 
 
@@ -134,7 +144,9 @@ _SYNONYMS = {
 
 
 def _stems(text: str) -> set[str]:
-    return {w[:6] for w in re.findall(r"[a-z][a-z-]+", text.lower()) if w not in _STOPWORDS}
+    return {
+        w[:6] for w in re.findall(r"[a-z][a-z-]+", text.lower()) if w not in _STOPWORDS
+    }
 
 
 def _name_terms(name: str) -> list[set[str]]:
@@ -187,7 +199,9 @@ def render_clause_outline(clauses: list[Clause], preview_chars: int = 160) -> st
     lines = []
     for c in clauses:
         preview = re.sub(r"\s+", " ", c.text)[:preview_chars]
-        lines.append(f"[{c.clause_id}] {c.heading}" + (f" :: {preview}" if preview else ""))
+        lines.append(
+            f"[{c.clause_id}] {c.heading}" + (f" :: {preview}" if preview else "")
+        )
     return _FENCE.sub("[removed-tag]", "\n".join(lines))
 
 
@@ -195,11 +209,26 @@ class MissingClauseDetector(_StructuredStep):
     def detect(
         self, clauses: list[Clause], profile: str
     ) -> tuple[list[MissingClause], list[RejectedFinding], list[str]]:
-        result, errors = self._call(clauses=render_clause_outline(clauses), profile=profile)
+        result, errors = self._call(
+            clauses=render_clause_outline(clauses), profile=profile
+        )
         if result is None:
             return [], [], errors
         kept, rejected = drop_present_clauses(result.items, clauses)
         return kept, rejected, errors
+
+
+def _shrink(row: dict) -> dict:
+    """Drop the verbatim quote (the summary only needs clause_id, per its prompt) and cap
+    every remaining text field, so one finding can't blow the whole digest's size budget."""
+    shrunk = {}
+    for key, value in row.items():
+        if key == "excerpt":
+            continue
+        if isinstance(value, str) and len(value) > MAX_SUMMARY_FIELD_CHARS:
+            value = value[: MAX_SUMMARY_FIELD_CHARS - 1].rstrip() + "…"
+        shrunk[key] = value
+    return shrunk
 
 
 def findings_digest(state: dict[str, Any]) -> str:
@@ -210,7 +239,7 @@ def findings_digest(state: dict[str, Any]) -> str:
         rows = [i.model_dump() for i in items]
         if level_field:
             rows.sort(key=lambda r: order.get(r.get(level_field), 3))
-        return rows[:MAX_SUMMARY_FINDINGS]
+        return [_shrink(row) for row in rows[:MAX_SUMMARY_FINDINGS]]
 
     digest = {
         "risks": dump(state.get("risks") or [], "risk_level"),

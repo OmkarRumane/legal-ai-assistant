@@ -4,6 +4,7 @@ import pytest
 
 from apps.api.ai.pipeline import question_answerer as qa
 from apps.api.ai.pipeline.question_answerer import NOTHING_RELEVANT, QuestionAnswerer
+from apps.api.core import llm as core_llm
 from apps.api.models.analysis import Clause
 from apps.api.models.question import Citation, DraftAnswer, RelevantClauses
 
@@ -14,13 +15,15 @@ CLAUSES = [
         heading="2. Termination",
         text="Either party may terminate on 30 days written notice.",
     ),
-    Clause(clause_id="C3", heading="3. Fees", text="Fees are payable monthly in advance."),
+    Clause(
+        clause_id="C3", heading="3. Fees", text="Fees are payable monthly in advance."
+    ),
 ]
 
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(qa, "RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(core_llm, "RETRY_DELAY_SECONDS", 0)
 
 
 def make(select=None, draft=None):
@@ -31,7 +34,7 @@ def make(select=None, draft=None):
     else:
         answer_llm.invoke.return_value = draft
     llm = MagicMock()
-    llm.with_structured_output.side_effect = lambda schema: {
+    llm.with_structured_output.side_effect = lambda schema, **kwargs: {
         RelevantClauses: select_llm,
         DraftAnswer: answer_llm,
     }[schema]
@@ -44,7 +47,8 @@ def test_short_contract_is_answered_from_full_text_with_verified_citations():
         answered_from_contract=True,
         citations=[
             Citation(
-                clause_id="C2", excerpt="Either party may terminate on 30 days written notice"
+                clause_id="C2",
+                excerpt="Either party may terminate on 30 days written notice",
             ),
             Citation(
                 clause_id="C3", excerpt="Termination fee of ten lakh rupees applies"
@@ -69,7 +73,9 @@ def test_long_contract_selects_clauses_first(monkeypatch):
     draft = DraftAnswer(
         answer="Fees are paid monthly (C3).",
         answered_from_contract=True,
-        citations=[Citation(clause_id="C3", excerpt="Fees are payable monthly in advance")],
+        citations=[
+            Citation(clause_id="C3", excerpt="Fees are payable monthly in advance")
+        ],
     )
     answerer, select_llm, answer_llm = make(
         select=RelevantClauses(clause_ids=["C3", "C99", "C3"]), draft=draft
@@ -95,14 +101,18 @@ def test_answer_without_verifiable_quote_is_marked_unverified():
     draft = DraftAnswer(
         answer="You can terminate anytime.",
         answered_from_contract=True,
-        citations=[Citation(clause_id="C2", excerpt="terminate at any time without any notice")],
+        citations=[
+            Citation(clause_id="C2", excerpt="terminate at any time without any notice")
+        ],
     )
     result = make(draft=draft)[0].answer("Can I terminate?", CLAUSES, "Unknown")
     assert result.status == "unverified" and result.citations == []
 
 
 def test_model_saying_not_covered_is_not_in_contract():
-    draft = DraftAnswer(answer="The contract doesn't cover data.", answered_from_contract=False)
+    draft = DraftAnswer(
+        answer="The contract doesn't cover data.", answered_from_contract=False
+    )
     result = make(draft=draft)[0].answer("Who owns the data?", CLAUSES, "Unknown")
     assert result.status == "not_in_contract"
 
@@ -130,7 +140,9 @@ def test_not_in_contract_answer_carries_no_citations():
     draft = DraftAnswer(
         answer="The contract doesn't say who owns the data.",
         answered_from_contract=False,
-        citations=[Citation(clause_id="C3", excerpt="Fees are payable monthly in advance")],
+        citations=[
+            Citation(clause_id="C3", excerpt="Fees are payable monthly in advance")
+        ],
     )
     result = make(draft=draft)[0].answer("Who owns the data?", CLAUSES, "Unknown")
     assert result.status == "not_in_contract" and result.citations == []
@@ -148,7 +160,8 @@ def test_huge_contract_outline_is_shortened(monkeypatch):
     monkeypatch.setattr(qa, "FULL_TEXT_LIMIT", 10)
     monkeypatch.setattr(qa, "MAX_OUTLINE_CHARS", 400)
     many = [
-        Clause(clause_id=f"C{i}", heading=f"{i}. Heading", text="word " * 100) for i in range(1, 21)
+        Clause(clause_id=f"C{i}", heading=f"{i}. Heading", text="word " * 100)
+        for i in range(1, 21)
     ]
     answerer, select_llm, _ = make(select=RelevantClauses(clause_ids=[]))
     answerer.answer("Anything?", many, "Unknown")

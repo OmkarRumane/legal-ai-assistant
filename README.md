@@ -58,7 +58,7 @@ upload ─> extract text ─> split into clauses (numbered headings, with fallba
                               summarize ─> saved review ─> report / redline / Q&A
 ```
 
-- **LangGraph** orchestrates the agents. **Groq** (`qwen/qwen3-32b` by default) does the
+- **LangGraph** orchestrates the agents. **Groq** (`openai/gpt-oss-120b` by default, set `LLM_MODEL` in `.env` to change) does the
   reading, and every LLM output is validated with **Pydantic** structured output.
 - Reviews and redlines run as **background jobs**, so the UI can show live progress.
 - Contract text is treated as untrusted input: it is fenced in prompts and escaped in the UI.
