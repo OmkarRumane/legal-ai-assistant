@@ -162,6 +162,25 @@ def test_findings_digest_orders_by_severity_and_caps(monkeypatch):
     assert digest["compliance"] == []
 
 
+def test_findings_digest_drops_excerpt_and_truncates_long_fields(monkeypatch):
+    # A single oversized summary call can fail outright (413) on a low-tier Groq account,
+    # not just run slow, so the digest must stay small regardless of how verbose findings are.
+    monkeypatch.setattr(contract_steps, "MAX_SUMMARY_FIELD_CHARS", 20)
+    risk = RiskFinding(
+        clause_id="C1",
+        excerpt="this verbatim quote should never appear in the summary digest",
+        risk_type="Liability",
+        risk_level="High",
+        explanation="x" * 100,
+        recommendation="y" * 100,
+    )
+    digest = json.loads(findings_digest({"risks": [risk]}))
+    (row,) = digest["risks"]
+    assert "excerpt" not in row
+    assert len(row["explanation"]) <= 20
+    assert len(row["recommendation"]) <= 20
+
+
 def test_classifier_returns_profile_and_reports_failures():
     llm = MagicMock()
     llm.with_structured_output.return_value.invoke.return_value = profile()

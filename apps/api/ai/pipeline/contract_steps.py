@@ -22,7 +22,13 @@ from apps.api.models.analysis import (
 
 PROFILE_MAX_CHARS = 6000
 PROFILE_KEY_CLAUSE_CHARS = 3000
-MAX_SUMMARY_FINDINGS = 40
+# The summary digest is one call, so an oversized one doesn't just run slow - a low-tier Groq
+# account has a small per-minute token budget shared by the whole review, and a single request
+# over that budget fails outright (413 Payload Too Large) no matter how many times it's retried.
+# The summary only needs the gist of the worst issues (already sorted most-severe-first), not
+# every finding verbatim, so both the count per category and each field's length are capped.
+MAX_SUMMARY_FINDINGS = 8
+MAX_SUMMARY_FIELD_CHARS = 160
 
 _KEY_CLAUSE = re.compile(
     r"govern|applicable law|jurisdiction|arbitrat|\bterm\b|effective date|commence",
@@ -212,6 +218,19 @@ class MissingClauseDetector(_StructuredStep):
         return kept, rejected, errors
 
 
+def _shrink(row: dict) -> dict:
+    """Drop the verbatim quote (the summary only needs clause_id, per its prompt) and cap
+    every remaining text field, so one finding can't blow the whole digest's size budget."""
+    shrunk = {}
+    for key, value in row.items():
+        if key == "excerpt":
+            continue
+        if isinstance(value, str) and len(value) > MAX_SUMMARY_FIELD_CHARS:
+            value = value[: MAX_SUMMARY_FIELD_CHARS - 1].rstrip() + "…"
+        shrunk[key] = value
+    return shrunk
+
+
 def findings_digest(state: dict[str, Any]) -> str:
     """Compact JSON of verified findings for the summary, most severe first, capped."""
     order = {"High": 0, "Medium": 1, "Low": 2}
@@ -220,7 +239,7 @@ def findings_digest(state: dict[str, Any]) -> str:
         rows = [i.model_dump() for i in items]
         if level_field:
             rows.sort(key=lambda r: order.get(r.get(level_field), 3))
-        return rows[:MAX_SUMMARY_FINDINGS]
+        return [_shrink(row) for row in rows[:MAX_SUMMARY_FINDINGS]]
 
     digest = {
         "risks": dump(state.get("risks") or [], "risk_level"),
