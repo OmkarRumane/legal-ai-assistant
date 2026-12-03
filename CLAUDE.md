@@ -6,7 +6,7 @@ questions with cited clauses, and produce a redlined Word file.
 
 ## Stack
 - **API:** FastAPI (`apps/api`), Pydantic v2, settings from `.env` via `apps/api/core/config.py`
-- **LLM:** Groq `qwen/qwen3-32b` through `langchain-groq`
+- **LLM:** Groq `openai/gpt-oss-120b` (configurable with `LLM_MODEL`) through `langchain-groq`
 - **Clauses:** `ai/chunking/clause_extractor.py` splits contracts deterministically. There are no embeddings or vector store:
   contracts are small enough for the model to pick clauses from a one-line outline
 - **UI:** Streamlit (`apps/ui`), which calls the API at `http://localhost:8000/api/v1`

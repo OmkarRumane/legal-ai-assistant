@@ -238,10 +238,53 @@ def show_playbook(data: dict, only_gaps: bool = False) -> None:
         st.dataframe(frame[[c for c in columns if c in frame]], width="stretch", hide_index=True)
 
 
-def show_analysis(data: dict) -> None:
-    st.success(
-        f"Reviewed {data['clause_count']} clauses of {data.get('filename') or 'the document'}."
+ERROR_HINTS = {
+    "NotFoundError": "the Groq model in `LLM_MODEL` doesn't exist any more (Groq retires models "
+    "regularly; see console.groq.com/docs/models)",
+    "AuthenticationError": "the `GROQ_API_KEY` in .env is invalid",
+    "PermissionDeniedError": "the `GROQ_API_KEY` in .env can't use this model",
+    "RateLimitError": "Groq's rate limit was hit; wait a minute and try again",
+    "APIConnectionError": "the API couldn't reach Groq; check the internet connection",
+    "APITimeoutError": "Groq took too long to answer; try again",
+}
+
+
+def _diagnose(errors: list[str]) -> str:
+    for name, hint in ERROR_HINTS.items():
+        if any(name in e for e in errors):
+            return f"Likely cause: {hint}."
+    return "Details are in the API terminal log."
+
+
+def _nothing_analysed(data: dict) -> bool:
+    keys = ("risks", "obligations", "compliance", "missing_clauses", "playbook")
+    return (
+        bool(data.get("errors"))
+        and not data.get("profile")
+        and not data.get("executive_summary")
+        and not any(data.get(k) for k in keys)
     )
+
+
+def show_analysis(data: dict) -> None:
+    name = md_escape(data.get("filename") or "the document")
+    errors = data.get("errors") or []
+    if _nothing_analysed(data):
+        st.error(
+            f"The AI steps failed, so {name} was not analysed. {_diagnose(errors)} "
+            "Fix it and run the review again."
+        )
+        with st.expander("Error details"):
+            for error in errors:
+                st.write(f"- {md_escape(error)}")
+        return
+    if errors:
+        st.warning(
+            f"Reviewed {data['clause_count']} clauses of {name}, but {len(errors)} step(s) "
+            f"failed, so results may be incomplete. {_diagnose(errors)}"
+        )
+    else:
+        st.success(f"Reviewed {data['clause_count']} clauses of {name}.")
     show_profile_and_summary(data)
     show_playbook(data)
     show_table(

@@ -357,3 +357,38 @@ def test_question_is_answered_with_citations_and_kept_in_history():
     assert "\\$5,000" in text  # escaped so it isn't rendered as LaTeX
     assert "**C2**" in text
     assert app.session_state["qa"][DOC_ID][0]["status"] == "answered"
+
+
+def test_review_where_every_ai_step_failed_shows_an_error_not_success():
+    failed = {
+        **ANALYSIS,
+        "profile": None,
+        "executive_summary": None,
+        "risks": [],
+        "obligations": [],
+        "compliance": [],
+        "missing_clauses": [],
+        "playbook": [],
+        "errors": [
+            "classifier: step failed (NotFoundError)",
+            "risk: clauses C1-C13 could not be analysed (NotFoundError)",
+        ],
+    }
+    app = run_page("analyze.py", FakeAPI(analysis=failed), "Review whole contract")
+
+    assert not app.exception
+    assert not app.success
+    assert "was not analysed" in app.error[0].value
+    assert "`LLM_MODEL`" in app.error[0].value  # tells the user what to fix
+
+
+def test_partial_failure_is_a_warning():
+    partial = {
+        **ANALYSIS,
+        "errors": ["compliance: clauses C2-C3 could not be analysed (RateLimitError)"],
+    }
+    app = run_page("analyze.py", FakeAPI(analysis=partial), "Review whole contract")
+
+    assert not app.success
+    assert "1 step(s) failed" in app.warning[0].value
+    assert "rate limit" in app.warning[0].value
