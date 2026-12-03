@@ -6,7 +6,7 @@ from typing import Any, Generic, TypeVar
 from loguru import logger
 from pydantic import BaseModel
 
-from apps.api.core.llm import structured_output
+from apps.api.core.llm import invoke_with_retry, structured_output
 from apps.api.models.analysis import Clause
 
 MAX_BATCH_CHARS = 8000
@@ -62,8 +62,9 @@ class ClauseReviewAgent(Generic[T]):
         batches = batch_clauses(clauses)
         for index, batch in enumerate(batches, 1):
             try:
-                result = self.structured_llm.invoke(
-                    self.prompt.format(clauses=render_clauses(batch), profile=profile)
+                result = invoke_with_retry(
+                    self.structured_llm,
+                    self.prompt.format(clauses=render_clauses(batch), profile=profile),
                 )
                 findings.extend(result.findings)
             except Exception as exc:  # LLM/network/validation errors for one batch

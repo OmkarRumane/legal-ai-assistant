@@ -6,7 +6,6 @@ one more call drafts any missing clauses. Every edit's "original" text must be f
 clause, otherwise it is skipped, so the Word file never gets a change it can't anchor.
 """
 
-import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
@@ -17,7 +16,7 @@ from apps.api.ai.prompts.redline_prompts import (
     CLAUSE_REDLINE_PROMPT,
     NEW_CLAUSES_PROMPT,
 )
-from apps.api.core.llm import structured_output
+from apps.api.core.llm import invoke_with_retry, structured_output
 from apps.api.models.analysis import Clause, ContractAnalysis
 from apps.api.models.redline import (
     ClauseEdits,
@@ -32,7 +31,6 @@ from apps.api.utils.text_utils import find_span
 MAX_CLAUSES = 15
 MAX_NEW_CLAUSES = 8
 MAX_WORKERS = 4
-RETRY_DELAY_SECONDS = 2.0
 REDLINE_SEVERITIES = {"High", "Medium"}
 _RANK = {"High": 0, "Medium": 1, "Low": 2}
 
@@ -117,14 +115,6 @@ def render_issues(issues: list[RedlineIssue]) -> str:
     return strip_fences("\n".join(lines))
 
 
-def _invoke_with_retry(runnable: Any, prompt: str) -> Any:
-    try:
-        return runnable.invoke(prompt)
-    except Exception:  # one retry for rate limits / transient errors
-        time.sleep(RETRY_DELAY_SECONDS)
-        return runnable.invoke(prompt)
-
-
 class RedlineDrafter:
     def __init__(self, llm: Any, max_workers: int = MAX_WORKERS):
         self.clause_llm = structured_output(llm, ClauseEdits)
@@ -134,7 +124,7 @@ class RedlineDrafter:
     def _draft_clause(
         self, clause: Clause, issues: list[RedlineIssue], profile: str
     ) -> tuple[list[PlannedEdit], list[str]]:
-        result: ClauseEdits = _invoke_with_retry(
+        result: ClauseEdits = invoke_with_retry(
             self.clause_llm,
             CLAUSE_REDLINE_PROMPT.format(
                 profile=profile,
@@ -177,7 +167,7 @@ class RedlineDrafter:
     ) -> tuple[list[NewClause], list[str]]:
         missing = sorted(missing, key=lambda i: _RANK.get(i.severity, 3))
         try:
-            result: NewClauses = _invoke_with_retry(
+            result: NewClauses = invoke_with_retry(
                 self.new_clause_llm,
                 NEW_CLAUSES_PROMPT.format(
                     profile=profile,

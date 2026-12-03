@@ -1,8 +1,16 @@
 from unittest.mock import MagicMock
 
+import pytest
+
 from apps.api.ai.pipeline import review_agent
 from apps.api.ai.pipeline.review_agent import ClauseReviewAgent, batch_clauses
+from apps.api.core import llm as core_llm
 from apps.api.models.analysis import Clause, RiskFinding, RiskFindings
+
+
+@pytest.fixture(autouse=True)
+def no_retry_delay(monkeypatch):
+    monkeypatch.setattr(core_llm, "RETRY_DELAY_SECONDS", 0)
 
 
 def make_clauses(n: int, size: int = 100) -> list[Clause]:
@@ -54,7 +62,10 @@ def test_every_batch_is_reviewed_with_structured_output(monkeypatch):
 def test_failed_batch_is_reported_not_fatal(monkeypatch):
     monkeypatch.setattr(review_agent, "MAX_BATCH_CHARS", 250)
     llm = MagicMock()
+    # invoke_with_retry asks once more on failure, so a batch is only reported failed once
+    # both the original call and its retry fail.
     llm.with_structured_output.return_value.invoke.side_effect = [
+        TimeoutError("groq timeout"),
         TimeoutError("groq timeout"),
         RiskFindings(findings=[finding("C3")]),
     ]

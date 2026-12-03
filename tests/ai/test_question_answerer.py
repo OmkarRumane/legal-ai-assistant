@@ -4,6 +4,7 @@ import pytest
 
 from apps.api.ai.pipeline import question_answerer as qa
 from apps.api.ai.pipeline.question_answerer import NOTHING_RELEVANT, QuestionAnswerer
+from apps.api.core import llm as core_llm
 from apps.api.models.analysis import Clause
 from apps.api.models.question import Citation, DraftAnswer, RelevantClauses
 
@@ -22,7 +23,7 @@ CLAUSES = [
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(qa, "RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(core_llm, "RETRY_DELAY_SECONDS", 0)
 
 
 def make(select=None, draft=None):

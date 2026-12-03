@@ -11,7 +11,7 @@ from typing import Any
 from loguru import logger
 
 from apps.api.ai.pipeline.review_agent import render_clauses
-from apps.api.core.llm import structured_output
+from apps.api.core.llm import invoke_with_retry, structured_output
 from apps.api.models.analysis import (
     Clause,
     ContractProfile,
@@ -38,7 +38,8 @@ class _StructuredStep:
 
     def _call(self, **fields: str) -> tuple[Any, list[str]]:
         try:
-            return self.structured_llm.invoke(self.prompt.format(**fields)), []
+            prompt = self.prompt.format(**fields)
+            return invoke_with_retry(self.structured_llm, prompt), []
         except Exception as exc:  # LLM/network/validation error
             logger.warning(f"{self.name} step failed: {exc}")
             return None, [f"{self.name}: step failed ({type(exc).__name__})"]

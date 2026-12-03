@@ -2,12 +2,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from apps.api.ai.pipeline import playbook_reviewer
 from apps.api.ai.pipeline.playbook_reviewer import (
     ABSENCE_MEETS,
     NOT_ADDRESSED,
     PlaybookReviewer,
 )
+from apps.api.core import llm as core_llm
 from apps.api.models.analysis import Clause, ContractProfile
 from apps.api.models.playbook import (
     Playbook,
@@ -36,7 +36,7 @@ CLAUSES = [
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(playbook_reviewer, "RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(core_llm, "RETRY_DELAY_SECONDS", 0)
 
 
 def rules() -> Playbook:

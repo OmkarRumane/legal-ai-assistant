@@ -9,7 +9,6 @@ No embeddings or vector store: contracts are small enough for the model to pick 
 from an outline, and that keeps the question scoped to this one document.
 """
 
-import time
 from typing import Any
 
 from loguru import logger
@@ -18,14 +17,13 @@ from apps.api.ai.pipeline.contract_steps import render_clause_outline, strip_fen
 from apps.api.ai.pipeline.review_agent import render_clauses
 from apps.api.ai.pipeline.verifier import verify_findings
 from apps.api.ai.prompts.question_prompts import ANSWER_PROMPT, SELECT_CLAUSES_PROMPT
-from apps.api.core.llm import structured_output
+from apps.api.core.llm import invoke_with_retry, structured_output
 from apps.api.models.analysis import Clause
 from apps.api.models.question import ContractAnswer, DraftAnswer, RelevantClauses
 
 FULL_TEXT_LIMIT = 10000  # contracts shorter than this skip the clause-selection step
 MAX_SELECTED_CLAUSES = 6
 MAX_CONTEXT_CHARS = 12000
-RETRY_DELAY_SECONDS = 2.0
 
 MAX_OUTLINE_CHARS = 30000  # keeps the selection prompt within the model's context
 NOTHING_RELEVANT = (
@@ -35,15 +33,6 @@ SELECTION_FAILED = (
     "I couldn't work out which clauses deal with that question. Try rephrasing it, or name the "
     "clause or topic you mean."
 )
-
-
-def _invoke(runnable: Any, prompt: str) -> Any:
-    try:
-        return runnable.invoke(prompt)
-    except Exception:  # one retry for rate limits / transient errors
-        logger.warning("question step failed once; retrying")
-        time.sleep(RETRY_DELAY_SECONDS)
-        return runnable.invoke(prompt)
 
 
 def _limit(clauses: list[Clause], max_chars: int) -> list[Clause]:
@@ -74,7 +63,7 @@ class QuestionAnswerer:
             outline = render_clause_outline(clauses, preview_chars)
             if len(outline) <= MAX_OUTLINE_CHARS:
                 break
-        result: RelevantClauses = _invoke(
+        result: RelevantClauses = invoke_with_retry(
             self.select_llm,
             SELECT_CLAUSES_PROMPT.format(
                 question=question,
@@ -107,7 +96,7 @@ class QuestionAnswerer:
                 question=question, answer=NOTHING_RELEVANT, status="not_in_contract"
             )
 
-        draft: DraftAnswer = _invoke(
+        draft: DraftAnswer = invoke_with_retry(
             self.answer_llm,
             ANSWER_PROMPT.format(
                 question=question,

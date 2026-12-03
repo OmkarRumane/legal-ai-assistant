@@ -9,6 +9,7 @@ from apps.api.ai.pipeline.redline_drafter import (
     collect_issues,
     render_issues,
 )
+from apps.api.core import llm as core_llm
 from apps.api.models.analysis import (
     Clause,
     ComplianceFinding,
@@ -36,7 +37,7 @@ CLAUSES = [
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(redline_drafter, "RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(core_llm, "RETRY_DELAY_SECONDS", 0)
 
 
 def pb(rule_id, status, clause_id=None, severity="High", **kw):

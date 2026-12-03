@@ -9,7 +9,6 @@
 The playbook is loaded on every run, so edits on the Playbook page apply to the next review.
 """
 
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
@@ -22,7 +21,7 @@ from apps.api.ai.prompts.playbook_prompts import (
     PLAYBOOK_MAP_PROMPT,
     PLAYBOOK_RULE_PROMPT,
 )
-from apps.api.core.llm import structured_output
+from apps.api.core.llm import invoke_with_retry, structured_output
 from apps.api.db.playbook_store import load_playbook
 from apps.api.models.analysis import Clause, ContractProfile
 from apps.api.models.playbook import (
@@ -36,7 +35,6 @@ from apps.api.models.playbook import (
 MAX_CLAUSES_PER_RULE = 4
 MAX_RULE_CONTEXT_CHARS = 8000
 MAX_WORKERS = 4
-RETRY_DELAY_SECONDS = 2.0
 
 NOT_ADDRESSED = "No clause in the contract deals with this topic."
 ABSENCE_MEETS = (
@@ -75,12 +73,13 @@ class PlaybookReviewer:
         self, rules: list[PlaybookRule], clauses: list[Clause], profile: str
     ) -> dict[str, list[str]]:
         rules_text = "\n".join(f"- {r.rule_id}: {_one_line(r.topic)}" for r in rules)
-        result = self.map_llm.invoke(
+        result = invoke_with_retry(
+            self.map_llm,
             PLAYBOOK_MAP_PROMPT.format(
                 profile=profile,
                 rules=rules_text,
                 clauses=render_clause_outline(clauses),
-            )
+            ),
         )
         valid_ids = {c.clause_id for c in clauses}
         mapping: dict[str, list[str]] = {r.rule_id: [] for r in rules}
@@ -111,13 +110,7 @@ class PlaybookReviewer:
             or "none: the standard is required",
             clauses=render_clauses(context),
         )
-        try:
-            assessment: PlaybookAssessment = self.rule_llm.invoke(prompt)
-        except (
-            Exception
-        ):  # one retry for rate limits / transient errors from parallel calls
-            time.sleep(RETRY_DELAY_SECONDS)
-            assessment = self.rule_llm.invoke(prompt)
+        assessment: PlaybookAssessment = invoke_with_retry(self.rule_llm, prompt)
 
         if assessment.status == "not_addressed":
             return self._absent(rule)
