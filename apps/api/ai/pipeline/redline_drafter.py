@@ -17,6 +17,7 @@ from apps.api.ai.prompts.redline_prompts import (
     CLAUSE_REDLINE_PROMPT,
     NEW_CLAUSES_PROMPT,
 )
+from apps.api.core.llm import structured_output
 from apps.api.models.analysis import Clause, ContractAnalysis
 from apps.api.models.redline import (
     ClauseEdits,
@@ -126,8 +127,8 @@ def _invoke_with_retry(runnable: Any, prompt: str) -> Any:
 
 class RedlineDrafter:
     def __init__(self, llm: Any, max_workers: int = MAX_WORKERS):
-        self.clause_llm = llm.with_structured_output(ClauseEdits)
-        self.new_clause_llm = llm.with_structured_output(NewClauses)
+        self.clause_llm = structured_output(llm, ClauseEdits)
+        self.new_clause_llm = structured_output(llm, NewClauses)
         self.max_workers = max_workers
 
     def _draft_clause(
@@ -179,7 +180,9 @@ class RedlineDrafter:
             result: NewClauses = _invoke_with_retry(
                 self.new_clause_llm,
                 NEW_CLAUSES_PROMPT.format(
-                    profile=profile, issues=render_issues(missing), max_clauses=MAX_NEW_CLAUSES
+                    profile=profile,
+                    issues=render_issues(missing),
+                    max_clauses=MAX_NEW_CLAUSES,
                 ),
             )
             return result.clauses[:MAX_NEW_CLAUSES], []
@@ -219,23 +222,36 @@ class RedlineDrafter:
 
         ranked = sorted(
             by_clause,
-            key=lambda cid: (min(_RANK.get(i.severity, 3) for i in by_clause[cid]), order[cid]),
+            key=lambda cid: (
+                min(_RANK.get(i.severity, 3) for i in by_clause[cid]),
+                order[cid],
+            ),
         )
         for cid in ranked[MAX_CLAUSES:]:
-            plan.skipped.append(f"{cid}: not redlined (limit of {MAX_CLAUSES} clauses per run)")
+            plan.skipped.append(
+                f"{cid}: not redlined (limit of {MAX_CLAUSES} clauses per run)"
+            )
         chosen = sorted(ranked[:MAX_CLAUSES], key=order.get)
         profile = strip_fences(profile)
 
         def work(cid: str):
             try:
-                edits, skipped = self._draft_clause(clause_by_id[cid], by_clause[cid], profile)
+                edits, skipped = self._draft_clause(
+                    clause_by_id[cid], by_clause[cid], profile
+                )
                 return edits, skipped, None
             except Exception as exc:
                 logger.warning(f"redline for {cid} failed: {exc}")
-                return [], [], f"redline: clause {cid} could not be drafted ({type(exc).__name__})"
+                return (
+                    [],
+                    [],
+                    f"redline: clause {cid} could not be drafted ({type(exc).__name__})",
+                )
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
-            for cid, (edits, skipped, error) in zip(chosen, pool.map(work, chosen), strict=True):
+            for cid, (edits, skipped, error) in zip(
+                chosen, pool.map(work, chosen), strict=True
+            ):
                 plan.edits.extend(edits)
                 plan.skipped.extend(skipped)
                 if error:

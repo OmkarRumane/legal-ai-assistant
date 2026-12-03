@@ -11,6 +11,7 @@ from typing import Any
 from loguru import logger
 
 from apps.api.ai.pipeline.review_agent import render_clauses
+from apps.api.core.llm import structured_output
 from apps.api.models.analysis import (
     Clause,
     ContractProfile,
@@ -33,7 +34,7 @@ class _StructuredStep:
     def __init__(self, name: str, prompt: str, schema: type, llm: Any):
         self.name = name
         self.prompt = prompt
-        self.structured_llm = llm.with_structured_output(schema)
+        self.structured_llm = structured_output(llm, schema)
 
     def _call(self, **fields: str) -> tuple[Any, list[str]]:
         try:
@@ -93,7 +94,9 @@ def select_profile_clauses(clauses: list[Clause]) -> list[Clause]:
 
 
 class ContractClassifier(_StructuredStep):
-    def classify(self, clauses: list[Clause]) -> tuple[ContractProfile | None, list[str]]:
+    def classify(
+        self, clauses: list[Clause]
+    ) -> tuple[ContractProfile | None, list[str]]:
         return self._call(clauses=render_clauses(select_profile_clauses(clauses)))
 
 
@@ -134,7 +137,9 @@ _SYNONYMS = {
 
 
 def _stems(text: str) -> set[str]:
-    return {w[:6] for w in re.findall(r"[a-z][a-z-]+", text.lower()) if w not in _STOPWORDS}
+    return {
+        w[:6] for w in re.findall(r"[a-z][a-z-]+", text.lower()) if w not in _STOPWORDS
+    }
 
 
 def _name_terms(name: str) -> list[set[str]]:
@@ -187,7 +192,9 @@ def render_clause_outline(clauses: list[Clause], preview_chars: int = 160) -> st
     lines = []
     for c in clauses:
         preview = re.sub(r"\s+", " ", c.text)[:preview_chars]
-        lines.append(f"[{c.clause_id}] {c.heading}" + (f" :: {preview}" if preview else ""))
+        lines.append(
+            f"[{c.clause_id}] {c.heading}" + (f" :: {preview}" if preview else "")
+        )
     return _FENCE.sub("[removed-tag]", "\n".join(lines))
 
 
@@ -195,7 +202,9 @@ class MissingClauseDetector(_StructuredStep):
     def detect(
         self, clauses: list[Clause], profile: str
     ) -> tuple[list[MissingClause], list[RejectedFinding], list[str]]:
-        result, errors = self._call(clauses=render_clause_outline(clauses), profile=profile)
+        result, errors = self._call(
+            clauses=render_clause_outline(clauses), profile=profile
+        )
         if result is None:
             return [], [], errors
         kept, rejected = drop_present_clauses(result.items, clauses)

@@ -22,6 +22,7 @@ from apps.api.ai.prompts.playbook_prompts import (
     PLAYBOOK_MAP_PROMPT,
     PLAYBOOK_RULE_PROMPT,
 )
+from apps.api.core.llm import structured_output
 from apps.api.db.playbook_store import load_playbook
 from apps.api.models.analysis import Clause, ContractProfile
 from apps.api.models.playbook import (
@@ -38,7 +39,9 @@ MAX_WORKERS = 4
 RETRY_DELAY_SECONDS = 2.0
 
 NOT_ADDRESSED = "No clause in the contract deals with this topic."
-ABSENCE_MEETS = "No clause deals with this topic, which is consistent with our standard position."
+ABSENCE_MEETS = (
+    "No clause deals with this topic, which is consistent with our standard position."
+)
 
 
 def _one_line(text: Optional[str]) -> str:
@@ -62,8 +65,8 @@ class PlaybookReviewer:
         playbook_loader: Callable[[], tuple[Playbook, bool]] = load_playbook,
         max_workers: int = MAX_WORKERS,
     ):
-        self.map_llm = llm.with_structured_output(RuleClauseMap)
-        self.rule_llm = llm.with_structured_output(PlaybookAssessment)
+        self.map_llm = structured_output(llm, RuleClauseMap)
+        self.rule_llm = structured_output(llm, PlaybookAssessment)
         self.playbook_loader = playbook_loader
         self.max_workers = max_workers
 
@@ -74,7 +77,9 @@ class PlaybookReviewer:
         rules_text = "\n".join(f"- {r.rule_id}: {_one_line(r.topic)}" for r in rules)
         result = self.map_llm.invoke(
             PLAYBOOK_MAP_PROMPT.format(
-                profile=profile, rules=rules_text, clauses=render_clause_outline(clauses)
+                profile=profile,
+                rules=rules_text,
+                clauses=render_clause_outline(clauses),
             )
         )
         valid_ids = {c.clause_id for c in clauses}
@@ -102,12 +107,15 @@ class PlaybookReviewer:
             profile=profile,
             topic=_one_line(rule.topic),
             standard=_one_line(rule.standard_position),
-            fallback=_one_line(rule.fallback_position) or "none: the standard is required",
+            fallback=_one_line(rule.fallback_position)
+            or "none: the standard is required",
             clauses=render_clauses(context),
         )
         try:
             assessment: PlaybookAssessment = self.rule_llm.invoke(prompt)
-        except Exception:  # one retry for rate limits / transient errors from parallel calls
+        except (
+            Exception
+        ):  # one retry for rate limits / transient errors from parallel calls
             time.sleep(RETRY_DELAY_SECONDS)
             assessment = self.rule_llm.invoke(prompt)
 
@@ -143,7 +151,10 @@ class PlaybookReviewer:
         )
 
     def review(
-        self, clauses: list[Clause], profile: Optional[ContractProfile], profile_text: str
+        self,
+        clauses: list[Clause],
+        profile: Optional[ContractProfile],
+        profile_text: str,
     ) -> tuple[Optional[str], list[PlaybookFinding], list[str]]:
         """Return (playbook_name, findings in rule order, errors)."""
         playbook, _ = self.playbook_loader()
@@ -177,7 +188,11 @@ class PlaybookReviewer:
         def assess(rule: PlaybookRule):
             try:
                 rule_clauses = [by_id[cid] for cid in mapping[rule.rule_id]]
-                return rule.rule_id, self._assess_rule(rule, rule_clauses, profile_text), None
+                return (
+                    rule.rule_id,
+                    self._assess_rule(rule, rule_clauses, profile_text),
+                    None,
+                )
             except Exception as exc:
                 logger.warning(f"playbook rule {rule.rule_id} failed: {exc}")
                 return (

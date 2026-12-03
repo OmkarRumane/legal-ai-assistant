@@ -18,6 +18,7 @@ from apps.api.ai.pipeline.contract_steps import render_clause_outline, strip_fen
 from apps.api.ai.pipeline.review_agent import render_clauses
 from apps.api.ai.pipeline.verifier import verify_findings
 from apps.api.ai.prompts.question_prompts import ANSWER_PROMPT, SELECT_CLAUSES_PROMPT
+from apps.api.core.llm import structured_output
 from apps.api.models.analysis import Clause
 from apps.api.models.question import ContractAnswer, DraftAnswer, RelevantClauses
 
@@ -27,7 +28,9 @@ MAX_CONTEXT_CHARS = 12000
 RETRY_DELAY_SECONDS = 2.0
 
 MAX_OUTLINE_CHARS = 30000  # keeps the selection prompt within the model's context
-NOTHING_RELEVANT = "I couldn't find a clause in this contract that deals with that question."
+NOTHING_RELEVANT = (
+    "I couldn't find a clause in this contract that deals with that question."
+)
 SELECTION_FAILED = (
     "I couldn't work out which clauses deal with that question. Try rephrasing it, or name the "
     "clause or topic you mean."
@@ -59,8 +62,8 @@ class _SelectionFailed(Exception):
 
 class QuestionAnswerer:
     def __init__(self, llm: Any):
-        self.select_llm = llm.with_structured_output(RelevantClauses)
-        self.answer_llm = llm.with_structured_output(DraftAnswer)
+        self.select_llm = structured_output(llm, RelevantClauses)
+        self.answer_llm = structured_output(llm, DraftAnswer)
 
     def _select(self, question: str, clauses: list[Clause]) -> list[Clause]:
         if sum(len(c.text) for c in clauses) <= FULL_TEXT_LIMIT:
@@ -82,11 +85,15 @@ class QuestionAnswerer:
         by_id = {c.clause_id: c for c in clauses}
         ids = [cid for cid in dict.fromkeys(result.clause_ids) if cid in by_id]
         if result.clause_ids and not ids:
-            logger.warning(f"clause selection returned only unknown ids: {result.clause_ids[:10]}")
+            logger.warning(
+                f"clause selection returned only unknown ids: {result.clause_ids[:10]}"
+            )
             raise _SelectionFailed
         return [by_id[cid] for cid in ids[:MAX_SELECTED_CLAUSES]]
 
-    def answer(self, question: str, clauses: list[Clause], profile: str) -> ContractAnswer:
+    def answer(
+        self, question: str, clauses: list[Clause], profile: str
+    ) -> ContractAnswer:
         question = strip_fences(" ".join(question.split()))
         try:
             selected = _limit(self._select(question, clauses), MAX_CONTEXT_CHARS)
@@ -103,7 +110,9 @@ class QuestionAnswerer:
         draft: DraftAnswer = _invoke(
             self.answer_llm,
             ANSWER_PROMPT.format(
-                question=question, profile=strip_fences(profile), clauses=render_clauses(selected)
+                question=question,
+                profile=strip_fences(profile),
+                clauses=render_clauses(selected),
             ),
         )
         # quotes are checked against the clauses the model actually saw

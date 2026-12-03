@@ -6,7 +6,10 @@ from apps.api.models.analysis import Clause, RiskFinding, RiskFindings
 
 
 def make_clauses(n: int, size: int = 100) -> list[Clause]:
-    return [Clause(clause_id=f"C{i}", heading=f"{i}. H", text="x" * size) for i in range(1, n + 1)]
+    return [
+        Clause(clause_id=f"C{i}", heading=f"{i}. H", text="x" * size)
+        for i in range(1, n + 1)
+    ]
 
 
 def finding(clause_id: str) -> RiskFinding:
@@ -38,7 +41,9 @@ def test_every_batch_is_reviewed_with_structured_output(monkeypatch):
     agent = ClauseReviewAgent("risk", "Review:\n{clauses}", RiskFindings, llm)
     findings, errors = agent.review(make_clauses(3))
 
-    llm.with_structured_output.assert_called_once_with(RiskFindings)
+    llm.with_structured_output.assert_called_once_with(
+        RiskFindings, method="json_schema", strict=True
+    )
     assert structured.invoke.call_count == 2
     first_prompt = structured.invoke.call_args_list[0].args[0]
     assert "[C1] 1. H" in first_prompt and "[C3]" not in first_prompt

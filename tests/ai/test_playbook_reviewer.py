@@ -18,9 +18,19 @@ from apps.api.models.playbook import (
 )
 
 CLAUSES = [
-    Clause(clause_id="C1", heading="1. Liability", text="Liability is unlimited for any loss."),
-    Clause(clause_id="C2", heading="2. Governing Law", text="Governed by the laws of India."),
-    Clause(clause_id="C3", heading="3. Fees", text="Payment within 90 days of invoice."),
+    Clause(
+        clause_id="C1",
+        heading="1. Liability",
+        text="Liability is unlimited for any loss.",
+    ),
+    Clause(
+        clause_id="C2",
+        heading="2. Governing Law",
+        text="Governed by the laws of India.",
+    ),
+    Clause(
+        clause_id="C3", heading="3. Fees", text="Payment within 90 days of invoice."
+    ),
 ]
 
 
@@ -40,7 +50,9 @@ def rules() -> Playbook:
                 fallback_position="2x fees",
                 severity_if_violated="High",
             ),
-            PlaybookRule(rule_id="law", topic="Governing law", standard_position="Indian law"),
+            PlaybookRule(
+                rule_id="law", topic="Governing law", standard_position="Indian law"
+            ),
             PlaybookRule(
                 rule_id="fm",
                 topic="Force majeure",
@@ -80,7 +92,7 @@ def make_llm(mapping: RuleClauseMap, assessments: dict[str, object]):
 
     rule_llm.invoke.side_effect = assess
     llm = MagicMock()
-    llm.with_structured_output.side_effect = lambda schema: {
+    llm.with_structured_output.side_effect = lambda schema, **kwargs: {
         RuleClauseMap: map_llm,
         PlaybookAssessment: rule_llm,
     }[schema]
@@ -94,7 +106,9 @@ def reviewer(llm) -> PlaybookReviewer:
 def test_rules_are_assessed_against_mapped_clauses():
     mapping = RuleClauseMap(
         items=[
-            RuleClauses(rule_id="cap", clause_ids=["C1", "C99", "C1"]),  # bad + duplicate ids
+            RuleClauses(
+                rule_id="cap", clause_ids=["C1", "C99", "C1"]
+            ),  # bad + duplicate ids
             RuleClauses(rule_id="law", clause_ids=["C2"]),
             RuleClauses(rule_id="unknown", clause_ids=["C3"]),
         ]
@@ -133,9 +147,17 @@ def test_rules_are_assessed_against_mapped_clauses():
     )
     assert (law.status, law.severity, law.suggested_change) == ("meets", None, None)
     # force majeure mapped to no clause: reported without an LLM call
-    assert (fm.status, fm.severity, fm.explanation) == ("not_addressed", "Low", NOT_ADDRESSED)
+    assert (fm.status, fm.severity, fm.explanation) == (
+        "not_addressed",
+        "Low",
+        NOT_ADDRESSED,
+    )
     # no renewal clause is exactly what we want
-    assert (renewal.status, renewal.severity, renewal.explanation) == ("meets", None, ABSENCE_MEETS)
+    assert (renewal.status, renewal.severity, renewal.explanation) == (
+        "meets",
+        None,
+        ABSENCE_MEETS,
+    )
     assert fm.based_on_absence and renewal.based_on_absence
     assert rule_llm.invoke.call_count == 2
     cap_prompt = next(
@@ -158,7 +180,10 @@ def test_one_failing_rule_is_reported_others_still_run():
         {
             "Limitation of liability": TimeoutError("slow"),
             "Governing law": PlaybookAssessment(
-                status="meets", clause_id="C2", excerpt="laws of India", explanation="ok"
+                status="meets",
+                clause_id="C2",
+                excerpt="laws of India",
+                explanation="ok",
             ),
         },
     )
@@ -200,7 +225,13 @@ def test_not_addressed_assessment_drops_quote_and_change():
     )
     _, findings, _ = reviewer(llm).review(CLAUSES, None, "Unknown")
     cap = findings[0]
-    assert (cap.status, cap.clause_id, cap.excerpt, cap.suggested_change, cap.severity) == (
+    assert (
+        cap.status,
+        cap.clause_id,
+        cap.excerpt,
+        cap.suggested_change,
+        cap.severity,
+    ) == (
         "not_addressed",
         None,
         None,

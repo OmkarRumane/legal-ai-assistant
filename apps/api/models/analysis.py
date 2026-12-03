@@ -5,25 +5,31 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from apps.api.models.common import Severity
+from apps.api.models.common import LLMOutput, Severity
 from apps.api.models.playbook import PlaybookFinding
 
 
 class Clause(BaseModel):
     clause_id: str = Field(description="Stable id such as 'C3', used for citations")
-    heading: str = Field(description="Clause number/title as written, e.g. '7. Termination'")
+    heading: str = Field(
+        description="Clause number/title as written, e.g. '7. Termination'"
+    )
     text: str
 
 
-class _CitedFinding(BaseModel):
-    clause_id: str = Field(description="Id of the clause this finding comes from, e.g. 'C3'")
+class _CitedFinding(LLMOutput):
+    clause_id: str = Field(
+        description="Id of the clause this finding comes from, e.g. 'C3'"
+    )
     excerpt: str = Field(
         description="Short exact quote (one sentence or less) copied verbatim from that clause"
     )
 
 
 class RiskFinding(_CitedFinding):
-    risk_type: str = Field(description="e.g. Liability, Termination, Ambiguity, Indemnity, IP")
+    risk_type: str = Field(
+        description="e.g. Liability, Termination, Ambiguity, Indemnity, IP"
+    )
     risk_level: Severity
     explanation: str
     recommendation: str
@@ -37,62 +43,81 @@ class ObligationFinding(_CitedFinding):
 
 
 class ComplianceFinding(_CitedFinding):
-    regulation: str = Field(description="Law or regulation concerned, e.g. 'DPDP Act 2023'")
+    regulation: str = Field(
+        description="Law or regulation concerned, e.g. 'DPDP Act 2023'"
+    )
     issue: str
     severity: Severity
     recommendation: str
 
 
-class RiskFindings(BaseModel):
+class RiskFindings(LLMOutput):
     findings: list[RiskFinding] = Field(default_factory=list)
 
 
-class ObligationFindings(BaseModel):
+class ObligationFindings(LLMOutput):
     findings: list[ObligationFinding] = Field(default_factory=list)
 
 
-class ComplianceFindings(BaseModel):
+class ComplianceFindings(LLMOutput):
     findings: list[ComplianceFinding] = Field(default_factory=list)
 
 
-class Party(BaseModel):
+class Party(LLMOutput):
     name: str
-    role: str = Field(description="Role in the contract, e.g. Client, Vendor, Employer, Licensor")
+    role: str = Field(
+        description="Role in the contract, e.g. Client, Vendor, Employer, Licensor"
+    )
 
 
-class ContractProfile(BaseModel):
-    contract_type: str = Field(description="e.g. Master Services Agreement, NDA, Lease, Employment")
+class ContractProfile(LLMOutput):
+    contract_type: str = Field(
+        description="e.g. Master Services Agreement, NDA, Lease, Employment"
+    )
     summary: str = Field(description="One sentence on what the contract is for")
     parties: list[Party] = Field(default_factory=list)
-    governing_law: Optional[str] = Field(None, description="As stated in the text, else null")
+    governing_law: Optional[str] = Field(
+        None, description="As stated in the text, else null"
+    )
     jurisdiction: Optional[str] = Field(
         None, description="Courts or arbitration seat as stated in the text, else null"
     )
     effective_date: Optional[str] = None
-    term: Optional[str] = Field(None, description="Duration / renewal as stated, else null")
+    term: Optional[str] = Field(
+        None, description="Duration / renewal as stated, else null"
+    )
 
 
-class MissingClause(BaseModel):
-    clause_name: str = Field(description="Standard clause that is absent, e.g. 'Force Majeure'")
+class MissingClause(LLMOutput):
+    clause_name: str = Field(
+        description="Standard clause that is absent, e.g. 'Force Majeure'"
+    )
     importance: Severity
     why_it_matters: str
-    suggested_wording: str = Field(description="Short starting point for a lawyer to adapt")
+    suggested_wording: str = Field(
+        description="Short starting point for a lawyer to adapt"
+    )
 
 
-class MissingClauses(BaseModel):
+class MissingClauses(LLMOutput):
     items: list[MissingClause] = Field(default_factory=list)
 
 
-class ExecutiveSummary(BaseModel):
+class ExecutiveSummary(LLMOutput):
     overall_risk: Severity
-    summary: str = Field(description="5-8 sentence plain-English overview for a decision maker")
+    summary: str = Field(
+        description="5-8 sentence plain-English overview for a decision maker"
+    )
     key_actions: list[str] = Field(
-        default_factory=list, description="3-6 concrete next steps, most important first"
+        default_factory=list,
+        description="3-6 concrete next steps, most important first",
     )
 
 
 class RejectedFinding(BaseModel):
-    category: Literal["risk", "obligation", "compliance", "missing_clause", "playbook", "question"]
+    category: Literal[
+        "risk", "obligation", "compliance", "missing_clause", "playbook", "question"
+    ]
     clause_id: str
     excerpt: str
     reason: str
@@ -111,7 +136,8 @@ class ContractAnalysis(BaseModel):
     missing_clauses: list[MissingClause] = Field(default_factory=list)
     playbook_name: Optional[str] = None
     playbook: list[PlaybookFinding] = Field(
-        default_factory=list, description="Each applicable playbook rule and how the contract fares"
+        default_factory=list,
+        description="Each applicable playbook rule and how the contract fares",
     )
     rejected: list[RejectedFinding] = Field(
         default_factory=list,
