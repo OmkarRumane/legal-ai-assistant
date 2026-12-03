@@ -92,7 +92,7 @@ class ExecutiveSummary(BaseModel):
 
 
 class RejectedFinding(BaseModel):
-    category: Literal["risk", "obligation", "compliance", "missing_clause", "playbook"]
+    category: Literal["risk", "obligation", "compliance", "missing_clause", "playbook", "question"]
     clause_id: str
     excerpt: str
     reason: str

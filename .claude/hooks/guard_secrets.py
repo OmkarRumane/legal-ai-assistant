@@ -8,8 +8,8 @@ import re
 import sys
 
 BLOCKED = [
-    (r"git\s+add\s+.*(\.env\b(?!\.example)|data/(uploads|vector_db|processed))",
-     "Don't stage .env or runtime data (data/uploads, data/vector_db, data/processed)."),
+    (r"git\s+add\s+.*(\.env\b(?!\.example)|data/(uploads|processed|playbook\.json))",
+     "Don't stage .env or runtime data (data/uploads, data/processed, data/playbook.json)."),
     (r"git\s+add\s+(-A|--all|\.)(\s|$)",
      "Stage files explicitly by path instead of 'git add -A' / 'git add .'."),
     (r"git\s+add\s+(-f|--force)\b",

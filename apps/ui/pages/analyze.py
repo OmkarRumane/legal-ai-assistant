@@ -1,8 +1,10 @@
-import requests
 import streamlit as st
-from components.analysis_view import run_review, show_analysis
-
-API_URL = "http://localhost:8000/api/v1"
+from components.analysis_view import (
+    ask_question,
+    run_review,
+    show_analysis,
+    show_answer,
+)
 
 st.header("🔍 Contract Analysis")
 
@@ -36,34 +38,29 @@ elif st.session_state.get("last_analysis", {}).get("document_id") == document_id
 
 st.divider()
 
-# --- Question-based analysis (top matching chunks) ---------------------------------
-st.subheader("💬 Ask a question")
-
-query = st.text_input(
-    "Ask a legal question",
-    placeholder="e.g. Identify risk clauses and termination liabilities"
+# --- Questions about this contract -----------------------------------------------
+st.subheader("💬 Ask about this contract")
+st.caption(
+    "Answers come only from this contract and cite the clauses they rely on. Each quote is "
+    "checked against the contract text."
 )
 
-if st.button("Run Analysis"):
-    if not query:
-        st.warning("Please enter a query")
+with st.form("ask", clear_on_submit=True):
+    question = st.text_input(
+        "Your question", placeholder="e.g. Can we terminate early, and with how much notice?"
+    )
+    asked = st.form_submit_button("Ask")
+
+if asked:
+    if not document_id.strip():
+        st.warning("Upload a document first or paste its document ID.")
+    elif len(question.strip()) < 3:
+        st.warning("Please type a question.")
     else:
-        with st.spinner("Analyzing contract..."):
-            response = requests.post(
-                f"{API_URL}/analysis",
-                json={"query": query}
-            )
+        answer = ask_question(document_id.strip(), question.strip())
+        if answer:
+            history = st.session_state.setdefault("qa", {}).setdefault(document_id.strip(), [])
+            history.insert(0, answer)
 
-        if response.status_code == 200:
-            data = response.json()
-
-            st.subheader("⚠️ Risks")
-            st.code(data["risks"], language="json")
-
-            st.subheader("📅 Obligations")
-            st.code(data["obligations"], language="json")
-
-            st.subheader("📜 Compliance")
-            st.code(data["compliance"], language="json")
-        else:
-            st.error(response.text)
+for answer in st.session_state.get("qa", {}).get(document_id.strip(), []):
+    show_answer(answer)

@@ -20,18 +20,14 @@ def test_unsupported_format_is_rejected_before_saving():
         save.assert_not_called()
 
 
-def test_upload_is_embedded_into_vector_store():
+def test_upload_text_is_stored_for_review():
     with (
         patch.object(ds, "save_uploaded_file", return_value=("x.docx", "doc-123")),
         patch.object(ds, "load_docx_text", return_value="Clause 1. The Supplier shall deliver."),
-        patch.object(ds, "EmbeddingService") as embedding_cls,
         patch.object(ds, "save_document") as save_document,
     ):
         result = ds.DocumentService.process_document(make_upload("contract.docx"))
 
-    embedding_cls.return_value.embed_document.assert_called_once_with(
-        "doc-123", "Clause 1. The Supplier shall deliver."
-    )
     assert result["metadata"].document_id == "doc-123"
     assert result["metadata"].file_type == "docx"
     save_document.assert_called_once()
@@ -41,12 +37,12 @@ def test_upload_is_embedded_into_vector_store():
     assert saved_text == "Clause 1. The Supplier shall deliver."
 
 
-def test_empty_document_is_rejected_and_not_embedded():
+def test_empty_document_is_rejected_and_not_stored():
     with (
         patch.object(ds, "save_uploaded_file", return_value=("x.pdf", "doc-1")),
         patch.object(ds, "load_pdf_text", return_value=("  \n ", 3)),
-        patch.object(ds, "EmbeddingService") as embedding_cls,
+        patch.object(ds, "save_document") as save_document,
     ):
         with pytest.raises(ValueError, match="No text"):
             ds.DocumentService.process_document(make_upload("scan.pdf"))
-    embedding_cls.assert_not_called()
+    save_document.assert_not_called()

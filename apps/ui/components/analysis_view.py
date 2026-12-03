@@ -139,6 +139,47 @@ def _same_time(a: str, b: str) -> bool:
         return False
 
 
+ANSWER_STATUS = {
+    "answered": ("✅", "Answered from the contract"),
+    "not_in_contract": ("⚪", "Not covered by this contract"),
+    "unverified": (
+        "⚠️",
+        "Unverified: the quotes behind this answer could not be found in the contract",
+    ),
+}
+
+
+def ask_question(document_id: str, question: str) -> dict | None:
+    with st.spinner("Reading the relevant clauses…"):
+        response = _call(
+            "POST",
+            f"/analysis/documents/{document_id}/questions",
+            json={"question": question},
+            timeout=300,
+        )
+    if response is None:
+        return None
+    if response.status_code == 200:
+        return response.json()
+    if response.status_code == 404:
+        st.error("Document not found. Upload it again on the Upload page.")
+    else:
+        st.error(md_escape(_detail(response)))
+    return None
+
+
+def show_answer(answer: dict) -> None:
+    icon, label = ANSWER_STATUS.get(answer.get("status"), ("", ""))
+    with st.container(border=True):
+        st.markdown(f"**Q: {md_escape(answer['question'])}**")
+        st.markdown(md_escape(answer["answer"]))
+        st.caption(f"{icon} {label}")
+        for citation in answer.get("citations", []):
+            st.markdown(
+                f"> **{md_escape(citation['clause_id'])}**: “{md_escape(citation['excerpt'])}”"
+            )
+
+
 def show_table(title: str, rows: list[dict], columns: list[str]) -> None:
     st.markdown(f"#### {title} ({len(rows)})")
     if rows:
