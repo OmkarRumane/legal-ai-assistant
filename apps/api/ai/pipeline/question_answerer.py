@@ -1,20 +1,20 @@
 """Answer a question about one contract, citing (and verifying) the clauses relied on.
 
 Short contracts are answered from their full text. Longer ones first ask the model which
-clauses matter (from a one-line outline of every clause), then answer from those clauses'
-full text. Every citation's quote must be found in the cited clause; an answer with no
+clauses matter, reading every clause a batch at a time, then answer from those clauses. Every citation's quote must be found in the cited clause; an answer with no
 verified citation is marked "unverified" rather than shown as fact.
 
-No embeddings or vector store: contracts are small enough for the model to pick clauses
-from an outline, and that keeps the question scoped to this one document.
+No embeddings or vector store: contracts are small enough for the model to read and pick
+clauses, and that keeps the question scoped to this one document.
 """
 
+from itertools import zip_longest
 from typing import Any
 
 from loguru import logger
 
-from apps.api.ai.pipeline.contract_steps import render_clause_outline, strip_fences
-from apps.api.ai.pipeline.review_agent import render_clauses
+from apps.api.ai.pipeline.contract_steps import strip_fences
+from apps.api.ai.pipeline.review_agent import batch_clauses, render_clauses
 from apps.api.ai.pipeline.verifier import verify_findings
 from apps.api.ai.prompts.question_prompts import ANSWER_PROMPT, SELECT_CLAUSES_PROMPT
 from apps.api.core.llm import invoke_with_retry, structured_output
@@ -25,7 +25,6 @@ FULL_TEXT_LIMIT = 10000  # contracts shorter than this skip the clause-selection
 MAX_SELECTED_CLAUSES = 6
 MAX_CONTEXT_CHARS = 12000
 
-MAX_OUTLINE_CHARS = 30000  # keeps the selection prompt within the model's context
 NOTHING_RELEVANT = (
     "I couldn't find a clause in this contract that deals with that question."
 )
@@ -57,28 +56,39 @@ class QuestionAnswerer:
     def _select(self, question: str, clauses: list[Clause]) -> list[Clause]:
         if sum(len(c.text) for c in clauses) <= FULL_TEXT_LIMIT:
             return clauses
-        # shorter previews (down to headings only) for very long contracts
-        outline = ""
-        for preview_chars in (160, 60, 0):
-            outline = render_clause_outline(clauses, preview_chars)
-            if len(outline) <= MAX_OUTLINE_CHARS:
-                break
-        result: RelevantClauses = invoke_with_retry(
-            self.select_llm,
-            SELECT_CLAUSES_PROMPT.format(
-                question=question,
-                clauses=outline[:MAX_OUTLINE_CHARS],
-                max_clauses=MAX_SELECTED_CLAUSES,
-            ),
-        )
+        # Read every clause in full, a batch per call. If the batches together pick too many,
+        # choose again among those picked, for as long as that narrows them down.
         by_id = {c.clause_id: c for c in clauses}
-        ids = [cid for cid in dict.fromkeys(result.clause_ids) if cid in by_id]
-        if result.clause_ids and not ids:
-            logger.warning(
-                f"clause selection returned only unknown ids: {result.clause_ids[:10]}"
-            )
+        picked, returned = self._pick(question, clauses)
+        if returned and not picked:
+            logger.warning(f"clause selection returned only unknown ids: {returned[:10]}")
             raise _SelectionFailed
-        return [by_id[cid] for cid in ids[:MAX_SELECTED_CLAUSES]]
+        while len(picked) > MAX_SELECTED_CLAUSES:
+            narrowed, _ = self._pick(question, [by_id[cid] for cid in picked])
+            if not 0 < len(narrowed) < len(picked):
+                break
+            picked = narrowed
+        return [by_id[cid] for cid in picked[:MAX_SELECTED_CLAUSES]]
+
+    def _pick(self, question: str, clauses: list[Clause]) -> tuple[list[str], list[str]]:
+        """Return (known ids, every id the model returned). Known ids are ordered by each
+        batch's first choice, then each batch's second, and so on."""
+        per_batch: list[list[str]] = []
+        returned: list[str] = []
+        for batch in batch_clauses(clauses):
+            result: RelevantClauses = invoke_with_retry(
+                self.select_llm,
+                SELECT_CLAUSES_PROMPT.format(
+                    question=question,
+                    clauses=render_clauses(batch),
+                    max_clauses=MAX_SELECTED_CLAUSES,
+                ),
+            )
+            ids = {c.clause_id for c in batch}
+            returned.extend(result.clause_ids)
+            per_batch.append([i for i in result.clause_ids if i in ids][:MAX_SELECTED_CLAUSES])
+        ranked = [i for rank in zip_longest(*per_batch) for i in rank if i]
+        return list(dict.fromkeys(ranked)), returned
 
     def answer(
         self, question: str, clauses: list[Clause], profile: str

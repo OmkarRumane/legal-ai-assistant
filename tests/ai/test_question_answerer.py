@@ -83,7 +83,7 @@ def test_long_contract_selects_clauses_first(monkeypatch):
 
     result = answerer.answer("When do I pay?", CLAUSES, "Unknown")
 
-    assert "[C3] 3. Fees :: Fees are payable" in select_llm.invoke.call_args.args[0]
+    assert "[C3] 3. Fees\nFees are payable" in select_llm.invoke.call_args.args[0]
     prompt = answer_llm.invoke.call_args.args[0]
     assert "[C3]" in prompt and "[C1]" not in prompt
     assert result.clauses_consulted == ["C3"] and result.status == "answered"
@@ -156,16 +156,43 @@ def test_only_unknown_clause_ids_gives_a_rephrase_hint(monkeypatch):
     answer_llm.invoke.assert_not_called()
 
 
-def test_huge_contract_outline_is_shortened(monkeypatch):
-    monkeypatch.setattr(qa, "FULL_TEXT_LIMIT", 10)
-    monkeypatch.setattr(qa, "MAX_OUTLINE_CHARS", 400)
-    many = [
-        Clause(clause_id=f"C{i}", heading=f"{i}. Heading", text="word " * 100)
-        for i in range(1, 21)
+def long_contract(count: int) -> list[Clause]:
+    return [
+        Clause(clause_id=f"C{i}", heading=f"{i}. Heading", text="word " * 900 + f"marker{i}.")
+        for i in range(1, count + 1)
     ]
-    answerer, select_llm, _ = make(select=RelevantClauses(clause_ids=[]))
-    answerer.answer("Anything?", many, "Unknown")
-    prompt = select_llm.invoke.call_args.args[0]
-    outline = prompt.rsplit("<contract>", 1)[1].split("</contract>")[0].strip()
-    assert len(outline) <= 400
-    assert outline.startswith("[C1] 1. Heading")
+
+
+def picks(*wanted: str):
+    """A selection model that picks the wanted clauses it is shown."""
+    return lambda prompt: RelevantClauses(
+        clause_ids=[c for c in wanted if f"[{c}]" in prompt]
+    )
+
+
+def test_selection_reads_late_text_in_every_batch_of_a_long_contract():
+    answerer, select_llm, answer_llm = make(
+        draft=DraftAnswer(answer="x", answered_from_contract=False)
+    )
+    select_llm.invoke.side_effect = lambda prompt: RelevantClauses(
+        clause_ids=["C4"] if "marker4." in prompt else []
+    )
+
+    result = answerer.answer("Where is marker4?", long_contract(4), "Unknown")
+
+    assert select_llm.invoke.call_count == 4
+    assert result.clauses_consulted == ["C4"]
+
+
+def test_too_many_picks_across_batches_are_narrowed(monkeypatch):
+    monkeypatch.setattr(qa, "MAX_SELECTED_CLAUSES", 2)
+    answerer, select_llm, _ = make(draft=DraftAnswer(answer="x", answered_from_contract=False))
+    first_round = picks("C1", "C2", "C3", "C4")
+    second_round = picks("C4")
+    select_llm.invoke.side_effect = lambda prompt: (
+        first_round(prompt) if select_llm.invoke.call_count <= 4 else second_round(prompt)
+    )
+
+    result = answerer.answer("Which?", long_contract(4), "Unknown")
+
+    assert result.clauses_consulted == ["C4"]

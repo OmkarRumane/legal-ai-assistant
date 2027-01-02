@@ -253,3 +253,25 @@ def test_transient_error_is_retried_once():
     assert errors == []
     assert next(f for f in findings if f.rule_id == "law").status == "meets"
     assert rule_llm.invoke.call_count == 2
+
+
+def test_mapping_reads_the_whole_of_a_long_contract():
+    clauses = [
+        Clause(clause_id="C1", heading="1. General", text="x " * 2500),
+        Clause(clause_id="C2", heading="2. Other", text="y " * 2500 + "Liability is unlimited."),
+    ]
+    llm, map_llm, rule_llm = make_llm(RuleClauseMap(), {})
+    map_llm.invoke.side_effect = lambda prompt: RuleClauseMap(
+        items=[RuleClauses(rule_id="cap", clause_ids=["C2"])]
+        if "Liability is unlimited." in prompt
+        else []
+    )
+    rule_llm.invoke.side_effect = lambda prompt: PlaybookAssessment(
+        status="deviates", clause_id="C2", excerpt="Liability is unlimited.", explanation="e"
+    )
+
+    _, findings, errors = reviewer(llm).review(clauses, None, "Unknown")
+
+    assert errors == []
+    assert map_llm.invoke.call_count == 2
+    assert {f.rule_id: f.status for f in findings}["cap"] == "deviates"

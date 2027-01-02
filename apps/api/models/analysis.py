@@ -103,6 +103,15 @@ class MissingClauses(LLMOutput):
     items: list[MissingClause] = Field(default_factory=list)
 
 
+class CoveredClause(LLMOutput):
+    clause_name: str = Field(description="Name exactly as given in the list")
+    clause_id: str = Field(description="Id of the clause that covers it")
+
+
+class ClauseCoverage(LLMOutput):
+    items: list[CoveredClause] = Field(default_factory=list)
+
+
 class ExecutiveSummary(LLMOutput):
     overall_risk: Severity
     summary: str = Field(
@@ -128,6 +137,10 @@ class ContractAnalysis(BaseModel):
     filename: Optional[str] = None
     generated_at: datetime
     clause_numbering: int = Field(2, description="2: ids follow the contract's numbers")
+
+    def cited_clause_ids(self) -> set[str]:
+        findings = [*self.risks, *self.obligations, *self.compliance, *self.playbook]
+        return {f.clause_id for f in findings if f.clause_id}
     clause_count: int
     profile: Optional[ContractProfile] = None
     executive_summary: Optional[ExecutiveSummary] = None

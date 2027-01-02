@@ -1,7 +1,7 @@
 """Prompts for answering a question about one contract.
 
-Step 1 picks the clauses that matter from a one-line outline of every clause; step 2 answers
-from the full text of those clauses only, citing them. The question, profile and contract are
+Step 1 (long contracts) picks the clauses that matter, reading one batch of clauses at a time;
+step 2 answers from the full text of those clauses only, citing them. The question, profile and contract are
 untrusted and fenced as data.
 """
 
@@ -11,8 +11,9 @@ SELECT_CLAUSES_PROMPT = """You are helping answer a question about a contract.
 {question}
 </question>
 
-Below is every clause of the contract, one per line, with its first words. Return the
-clause_ids (at most {max_clauses}) whose full text is most likely to answer the question,
+Below are clauses of the contract, each starting with its clause_id (a long contract is split,
+so this may be only part of it). Return the
+clause_ids (at most {max_clauses}) whose text is most likely to answer the question,
 most relevant first. Include definitions clauses if the answer depends on a defined term.
 Return an empty list if no clause is relevant.
 

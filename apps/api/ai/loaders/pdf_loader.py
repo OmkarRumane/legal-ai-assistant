@@ -16,6 +16,10 @@ OCR_TIMEOUT_SECONDS = 60
 _WINDOWS_DEFAULT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 
+class ScanLimitError(ValueError):
+    """Our own message, safe to show the user."""
+
+
 @lru_cache(maxsize=1)
 def find_tesseract() -> Optional[str]:
     found = os.environ.get("TESSERACT_CMD") or shutil.which("tesseract")
@@ -56,7 +60,7 @@ def load_pdf_text(file_path: str) -> tuple[str, int]:
         if not page_text.strip() and (tesseract := find_tesseract()):
             scanned += 1
             if scanned > MAX_OCR_PAGES:
-                raise ValueError(f"Too many scanned pages to read (limit {MAX_OCR_PAGES})")
+                raise ScanLimitError(f"Too many scanned pages to read (limit {MAX_OCR_PAGES})")
             page_text = _ocr_page(tesseract, page)
         text += page_text + "\n"
 

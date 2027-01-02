@@ -19,11 +19,13 @@ document_id = st.text_input(
     help="Filled in automatically after you upload a document on the Upload page.",
 )
 
-data = None
-if st.button("Generate report", type="primary", disabled=not document_id.strip()):
+data = load_saved_review(document_id.strip()) if document_id.strip() else None
+if data:
+    st.caption("Showing the saved review. Running it again uses your Groq quota.")
+    if st.button("Run the review again"):
+        data = run_review(document_id.strip())
+elif st.button("Generate report", type="primary", disabled=not document_id.strip()):
     data = run_review(document_id.strip())
-elif data := load_saved_review(document_id.strip()):
-    st.caption("Showing the saved review. Click the button to run it again.")
 
 if data and show_review_status(data):
     show_results(data, report=True)

@@ -172,8 +172,10 @@ def test_page_runs_review_job_with_progress_and_shows_summary(page, button):
     app = run_page(page, api, button)
 
     assert not app.exception
+    # the Reports page looks for a saved review again on the click
+    looks = 2 if page == "reports.py" else 1
     assert api.calls == [
-        ("GET", f"/analysis/documents/{DOC_ID}"),
+        *[("GET", f"/analysis/documents/{DOC_ID}")] * looks,
         ("POST", f"/analysis/documents/{DOC_ID}/jobs"),
         ("GET", "/jobs/job-1"),
         ("GET", "/jobs/job-1"),
@@ -541,3 +543,14 @@ def test_broken_browser_storage_is_ignored(stored):
     from components.browser_store import parse
 
     assert parse(stored) == {"active": "", "saved": {}}
+
+
+def test_report_page_shows_a_saved_review_without_running_it_again():
+    api = FakeAPI(saved=True)
+    app = run_page("reports.py", api)
+
+    assert not app.exception
+    assert [b.label for b in app.button][0] == "Run the review again"
+    assert "Generate report" not in [b.label for b in app.button]
+    assert all(method == "GET" for method, _ in api.calls)
+    assert "Overall risk: High" in " ".join(m.value for m in app.markdown)
