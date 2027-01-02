@@ -7,7 +7,7 @@ from typing import Callable, Optional
 from docx import Document
 from pydantic import ValidationError
 
-from apps.api.ai.chunking.clause_extractor import extract_clauses
+from apps.api.ai.chunking.clause_extractor import extract_clauses, same_split
 from apps.api.ai.pipeline.contract_steps import profile_to_text
 from apps.api.ai.pipeline.redline_drafter import RedlineDrafter
 from apps.api.core.llm import get_llm
@@ -73,6 +73,11 @@ class RedlineService:
             )
         document = load_document(document_id)
         clauses = extract_clauses(document["text"])
+        if not same_split(clauses, analysis.clause_count, analysis.cited_clause_ids()):
+            raise ReviewChangedError(
+                "The contract is now split into clauses differently. Run the review again, "
+                "then create the redline."
+            )
 
         total = max(self.drafter.count_steps(analysis, clauses), 1) + 1  # +1: writing the file
         done = 0

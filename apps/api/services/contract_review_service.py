@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Callable, Optional
 
+from apps.api.ai.chunking.clause_extractor import extract_clauses, same_split
 from apps.api.ai.pipeline.contract_steps import (
     ContractClassifier,
     ExecutiveSummarizer,
@@ -117,7 +118,15 @@ class ContractReviewService:
         inputs: dict = {"text": document["text"], "errors": []}
         if playbook:
             inputs["custom_playbook"] = playbook
-        if retry_failed and (previous := _load_previous(document_id)):
+        if (
+            retry_failed
+            and (previous := _load_previous(document_id))
+            and same_split(
+                extract_clauses(document["text"]),
+                previous.clause_count,
+                previous.cited_clause_ids(),
+            )
+        ):
             inputs["previous"] = previous
             inputs["reuse_playbook"] = previous.playbook_key == key
         total = len(STEP_LABELS)

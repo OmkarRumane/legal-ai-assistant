@@ -283,3 +283,38 @@ def test_retry_runs_only_the_failed_steps(sample_contract):
     assert reviewers["obligation"].seen_clause_ids is None
     assert reviewers["compliance"].seen_clause_ids is None
     assert state["errors"] == []
+
+
+def test_retry_reviews_only_failed_clauses_and_keeps_earlier_findings(sample_contract):
+    from datetime import datetime, timezone
+
+    from apps.api.models.analysis import ContractAnalysis
+
+    earlier = RiskFinding(
+        clause_id="C3",
+        excerpt="liability is unlimited for any loss",
+        risk_type="Liability",
+        risk_level="High",
+        explanation="e",
+        recommendation="r",
+    )
+    previous = ContractAnalysis(
+        document_id="d",
+        generated_at=datetime.now(timezone.utc),
+        clause_count=6,
+        risks=[earlier],
+        obligations=[],
+        compliance=[],
+        errors=["risk: clauses C1-C2 could not be analysed (RateLimitError)"],
+    )
+    still_failing = "risk: clauses C1-C2 could not be analysed (TimeoutError)"
+    reviewers = {k: FakeReviewer(lambda cs: []) for k in ("obligation", "compliance")}
+    reviewers["risk"] = FakeReviewer(lambda cs: [], [still_failing])
+
+    state = build_pipeline(reviewers).invoke(
+        {"text": sample_contract, "errors": [], "previous": previous}
+    )
+
+    assert reviewers["risk"].seen_clause_ids == ["C1", "C2"]
+    assert state["risks"] == [earlier]
+    assert state["errors"] == [still_failing]

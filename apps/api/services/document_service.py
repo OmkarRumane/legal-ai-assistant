@@ -2,9 +2,11 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from loguru import logger
+
 from apps.api.ai.loaders.docx_loader import load_docx_text
 from apps.api.ai.loaders.excel_loader import load_excel_text
-from apps.api.ai.loaders.pdf_loader import load_pdf_text
+from apps.api.ai.loaders.pdf_loader import ScanLimitError, load_pdf_text
 from apps.api.core.config import settings
 from apps.api.db.metadata_store import purge_documents, save_document
 from apps.api.models.document import DocumentMetadata
@@ -41,12 +43,21 @@ class DocumentService:
     def _extract(file, extension, file_path, document_id):
         page_count = None
 
-        if extension == "pdf":
-            text, page_count = load_pdf_text(file_path)
-        elif extension == "docx":
-            text = load_docx_text(file_path)
-        else:  # xlsx
-            text = load_excel_text(file_path)
+        try:
+            if extension == "pdf":
+                text, page_count = load_pdf_text(file_path)
+            elif extension == "docx":
+                text = load_docx_text(file_path)
+            else:  # xlsx
+                text = load_excel_text(file_path)
+        except ScanLimitError:
+            raise
+        except Exception as exc:  # the parsing libraries raise many unrelated types
+            logger.warning(f"Could not read a .{extension} upload: {type(exc).__name__}")
+            raise ValueError(
+                f"The {extension.upper()} file could not be read. "
+                "It may be damaged or password-protected."
+            ) from exc
 
         if not text.strip():
             raise ValueError(

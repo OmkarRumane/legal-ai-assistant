@@ -10,10 +10,12 @@ from typing import Any
 
 from loguru import logger
 
-from apps.api.ai.pipeline.review_agent import render_clauses
+from apps.api.ai.pipeline.review_agent import batch_clauses, render_clauses
+from apps.api.ai.prompts.contract_profile_prompts import CLAUSE_COVERAGE_PROMPT
 from apps.api.core.llm import invoke_with_retry, structured_output
 from apps.api.models.analysis import (
     Clause,
+    ClauseCoverage,
     ContractProfile,
     ExecutiveSummary,
     MissingClause,
@@ -206,17 +208,79 @@ def render_clause_outline(clauses: list[Clause], preview_chars: int = 160) -> st
 
 
 class MissingClauseDetector(_StructuredStep):
+    """A short contract is read in full by one call. A long one is first read as an outline,
+    then every reported gap is checked against the full text, batch by batch."""
+
+    def __init__(self, name: str, prompt: str, schema: type, llm: Any):
+        super().__init__(name, prompt, schema, llm)
+        self.coverage = _StructuredStep(name, CLAUSE_COVERAGE_PROMPT, ClauseCoverage, llm)
+
+    def _check_full_text(
+        self, items: list[MissingClause], batches: list[list[Clause]]
+    ) -> tuple[list[MissingClause], list[RejectedFinding], list[str]]:
+        rejected: list[RejectedFinding] = []
+        errors: list[str] = []
+        for batch in batches:
+            if not items:
+                break
+            result, failed = self.coverage._call(
+                candidates=strip_fences("\n".join(f"- {i.clause_name}" for i in items)),
+                clauses=render_clauses(batch),
+            )
+            if result is None:
+                first, last = batch[0].clause_id, batch[-1].clause_id
+                errors.append(f"{failed[0]} while checking clauses {first}-{last}")
+                continue
+            ids = {c.clause_id for c in batch}
+            covered = {
+                c.clause_name.strip().lower(): c.clause_id
+                for c in result.items
+                if c.clause_id in ids
+            }
+            remaining = []
+            for item in items:
+                clause_id = covered.get(item.clause_name.strip().lower())
+                if clause_id is None:
+                    remaining.append(item)
+                    continue
+                rejected.append(
+                    RejectedFinding(
+                        category="missing_clause",
+                        clause_id=clause_id,
+                        excerpt=item.clause_name,
+                        reason=f"clause {clause_id} already covers it",
+                    )
+                )
+            items = remaining
+        if errors:  # what is left was not checked against every clause: don't report it
+            rejected += [
+                RejectedFinding(
+                    category="missing_clause",
+                    clause_id="-",
+                    excerpt=item.clause_name,
+                    reason="could not be checked against the full text",
+                )
+                for item in items
+            ]
+            items = []
+        return items, rejected, errors
+
     def detect(
         self, clauses: list[Clause], profile: str, checklist: list[str] | None = None
     ) -> tuple[list[MissingClause], list[RejectedFinding], list[str]]:
+        batches = batch_clauses(clauses)
+        fits = len(batches) == 1
         result, errors = self._call(
-            clauses=render_clause_outline(clauses),
+            clauses=render_clauses(clauses) if fits else render_clause_outline(clauses),
             profile=profile,
             checklist="\n".join(f"- {item}" for item in checklist or []) or "none",
         )
         if result is None:
             return [], [], errors
         kept, rejected = drop_present_clauses(result.items, clauses)
+        if not fits:
+            kept, covered, errors = self._check_full_text(kept, batches)
+            rejected += covered
         return kept, rejected, errors
 
 

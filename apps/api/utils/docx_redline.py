@@ -18,7 +18,7 @@ Safety rules, because this edits legal documents:
 
 import copy
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from itertools import count
 from typing import Iterator, Optional
@@ -30,6 +30,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
+from apps.api.utils.docx_text import iter_all_paragraphs, list_labels
 from apps.api.utils.text_utils import find_span
 
 AUTHOR = "AI Legal Assistant"
@@ -111,12 +112,8 @@ def _run(text: str, rpr, deleted: bool = False) -> OxmlElement:
 
 
 def iter_paragraphs(doc: DocumentType) -> Iterator[Paragraph]:
-    """Body paragraphs, then paragraphs inside table cells (one level of nesting)."""
-    yield from doc.paragraphs
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                yield from cell.paragraphs
+    """Every paragraph, including those in tables, in document order."""
+    yield from iter_all_paragraphs(doc)
 
 
 def _simple_runs(paragraph: Paragraph) -> Optional[list[tuple[object, str]]]:
@@ -154,19 +151,39 @@ def build_document_from_sections(sections: list[tuple[str, str]]) -> DocumentTyp
 
 
 def locate_clauses(
-    paragraphs: list[Paragraph], clauses: list[tuple[str, str]]
+    paragraphs: list[Paragraph],
+    clauses: list[tuple[str, str]],
+    labels: Optional[dict] = None,
 ) -> dict[str, tuple[int, int]]:
     """Map clause_id -> (first paragraph index, end index) by finding each clause's first line,
-    in document order. Clauses whose start can't be found are left out."""
+    in document order. Clauses whose start can't be found are left out.
+
+    labels: list numbers by paragraph element, which the clause text has but paragraphs don't."""
+    # each paragraph as the clause text shows it: list number first, also when the number sits
+    # in an empty paragraph of its own (a number column in a table)
+    shown, pending = [], ""
+    for paragraph in paragraphs:
+        label = (labels or {}).get(paragraph._p, "")
+        if not paragraph.text.strip():
+            pending = label or pending
+            shown.append("")
+            continue
+        label, pending = label or pending, ""
+        shown.append(f"{label} {paragraph.text}" if label else paragraph.text)
+
     starts: list[tuple[str, int]] = []
     cursor = 0
     for clause_id, text in clauses:
         first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-        probe = first_line[:80]
+        probe = first_line.split(" | ")[0][:80]  # a table row: its first cell
         if not probe:
             continue
         for index in range(cursor, len(paragraphs)):
-            if find_span(paragraphs[index].text, probe):
+            # a table cell's paragraphs share one line of the clause text
+            in_cell = paragraphs[index]._p.getparent().tag == qn("w:tc")
+            if find_span(shown[index], probe) or (
+                in_cell and shown[index] and probe.startswith(f"{shown[index]} ")
+            ):
                 starts.append((clause_id, index))
                 cursor = index + 1
                 break
@@ -258,7 +275,8 @@ def apply_edits(
     result = RedlineResult()
     revisions = _revisions(doc, author)
     paragraphs = list(iter_paragraphs(doc))
-    ranges = locate_clauses(paragraphs, clauses or [])
+    labels = list_labels(doc)
+    ranges = locate_clauses(paragraphs, clauses or [], labels)
     simple = {i: _simple_runs(p) for i, p in enumerate(paragraphs)}
     planned: dict[int, list[tuple[int, int, TextEdit]]] = {}
 
@@ -269,6 +287,19 @@ def apply_edits(
             for index in range(start, end)
             for span in _occurrences(paragraphs[index].text, edit.original)
         ]
+        if not matches:
+            # the quote may start with a list number, which is not part of the paragraph
+            for index in range(start, end):
+                label = labels.get(paragraphs[index]._p)
+                if not label or not edit.original.startswith(f"{label} "):
+                    continue
+                original = edit.original[len(label) + 1 :]
+                spans = _occurrences(paragraphs[index].text, original)
+                if spans:
+                    replacement = edit.replacement.removeprefix(f"{label} ")
+                    edit = replace(edit, original=original, replacement=replacement)
+                    matches = [(index, span) for span in spans]
+                    break
         if not matches:
             result.unplaced.append((edit, "text not found in the clause"))
             continue

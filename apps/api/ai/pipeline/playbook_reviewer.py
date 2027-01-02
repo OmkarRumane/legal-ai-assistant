@@ -1,7 +1,7 @@
 """Playbook reviewer: checks the contract against each rule of the company playbook.
 
-1. One call maps every applicable rule to the clauses that deal with its topic
-   (from a one-line outline of each clause).
+1. Maps every applicable rule to the clauses that deal with its topic, reading the full
+   text of every clause (one call per batch of clauses).
 2. One call per mapped rule judges those clauses against the rule's standard and fallback
    positions. These run concurrently. Rules with no matching clause are reported as
    "not_addressed" without an LLM call.
@@ -11,12 +11,13 @@ A review uses the playbook sent with it, else the built-in default.
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from typing import Any, Optional
 
 from loguru import logger
 
-from apps.api.ai.pipeline.contract_steps import render_clause_outline, strip_fences
-from apps.api.ai.pipeline.review_agent import render_clauses
+from apps.api.ai.pipeline.contract_steps import strip_fences
+from apps.api.ai.pipeline.review_agent import batch_clauses, render_clauses
 from apps.api.ai.prompts.playbook_prompts import (
     PLAYBOOK_MAP_PROMPT,
     PLAYBOOK_RULE_PROMPT,
@@ -73,21 +74,25 @@ class PlaybookReviewer:
         self, rules: list[PlaybookRule], clauses: list[Clause], profile: str
     ) -> dict[str, list[str]]:
         rules_text = "\n".join(f"- {r.rule_id}: {_one_line(r.topic)}" for r in rules)
-        result = invoke_with_retry(
-            self.map_llm,
-            PLAYBOOK_MAP_PROMPT.format(
-                profile=profile,
-                rules=rules_text,
-                clauses=render_clause_outline(clauses),
-            ),
-        )
-        valid_ids = {c.clause_id for c in clauses}
-        mapping: dict[str, list[str]] = {r.rule_id: [] for r in rules}
-        for item in result.items:
-            if item.rule_id not in mapping:
-                continue
-            ids = [cid for cid in dict.fromkeys(item.clause_ids) if cid in valid_ids]
-            mapping[item.rule_id] = ids[:MAX_CLAUSES_PER_RULE]
+        # found[rule_id] holds one list of clause ids per batch
+        found: dict[str, list[list[str]]] = {r.rule_id: [] for r in rules}
+        for batch in batch_clauses(clauses):
+            result = invoke_with_retry(
+                self.map_llm,
+                PLAYBOOK_MAP_PROMPT.format(
+                    profile=profile, rules=rules_text, clauses=render_clauses(batch)
+                ),
+            )
+            valid_ids = {c.clause_id for c in batch}
+            for item in result.items:
+                if item.rule_id in found:
+                    found[item.rule_id].append([i for i in item.clause_ids if i in valid_ids])
+
+        mapping: dict[str, list[str]] = {}
+        for rule_id, per_batch in found.items():
+            # each batch's best match first, so early batches can't crowd out later ones
+            ranked = [i for rank in zip_longest(*per_batch) for i in rank if i]
+            mapping[rule_id] = list(dict.fromkeys(ranked))[:MAX_CLAUSES_PER_RULE]
         return mapping
 
     # -- step 2 ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 """Prompts for checking a contract against the company playbook.
 
-Step 1 (PLAYBOOK_MAP_PROMPT) maps each rule to the clauses that deal with it, using a one-line
-outline of every clause. Step 2 (PLAYBOOK_RULE_PROMPT) judges one rule against the full text
+Step 1 (PLAYBOOK_MAP_PROMPT) maps each rule to the clauses that deal with it, reading one batch
+of clauses at a time. Step 2 (PLAYBOOK_RULE_PROMPT) judges one rule against the full text
 of those clauses. Contract text and the profile are untrusted and fenced as data.
 """
 
@@ -15,9 +15,9 @@ company playbook.
 Playbook rules (rule_id: topic):
 {rules}
 
-Below is every clause of the contract, one per line, with its first words. For EACH rule, list
-the clause_ids (at most 4) whose text deals with that rule's topic. Use an empty list if no
-clause deals with it.
+Below are clauses of the contract, each starting with its clause_id (a long contract is split,
+so this may be only part of it). For EACH rule, list the clause_ids (at most 4, most relevant
+first) whose text deals with that rule's topic. Use an empty list if none of them does.
 
 Rules:
 - Only use clause_ids that appear below.

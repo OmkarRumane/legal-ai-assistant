@@ -147,3 +147,29 @@ def test_wrapped_values_are_not_headings(line):
     text = f"1. Fees\nThe fee is\n{line}\n2. Term\nOne year."
 
     assert [c.heading for c in extract_clauses(text)] == ["1. Fees", "2. Term"]
+
+
+def test_a_skipped_clause_number_does_not_merge_the_rest():
+    text = "1. Scope\na\n2. Fees\nb\n4. Termination\nc\n5. Liability\nd"
+    assert [c.clause_id for c in extract_clauses(text)] == ["C1", "C2", "C4", "C5"]
+
+
+def test_a_number_ahead_of_its_turn_is_not_a_heading():
+    text = "1. Scope\na\n2. Fees\nb\n4. Invoices are sent monthly\n3. Term\nc"
+    assert [c.clause_id for c in extract_clauses(text)] == ["C1", "C2", "C3"]
+
+
+def test_a_sub_list_does_not_hide_a_skipped_number():
+    text = (
+        "1. Scope\n2. Fees\n4. Termination\n1. Breach\n2. Insolvency\n3. Notice\n5. Liability"
+    )
+    assert [c.clause_id for c in extract_clauses(text)] == ["C1", "C2", "C4", "C5"]
+
+
+def test_numbered_paragraphs_longer_than_a_heading_are_clauses():
+    text = "\n".join(f"{n}. In the event of delay " + "the vendor pays. " * 20 for n in (1, 2, 3))
+
+    clauses = extract_clauses(text)
+
+    assert [c.clause_id for c in clauses] == ["C1", "C2", "C3"]
+    assert all(len(c.heading) <= 61 for c in clauses)

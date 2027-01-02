@@ -13,13 +13,15 @@
 - verify: drops findings whose quotes are not in the contract
 - summarize: executive summary built only from the verified findings
 
-Given a "previous" analysis, only the steps it reports errors for run again.
+Given a "previous" analysis, only the steps it reports errors for run again; the clause reviews
+rerun only the clauses that failed and keep what was already found.
 
 classifier, missing-clause detector, playbook reviewer and summarizer are optional so the core review still
 works (and tests stay small) without them.
 """
 
 import operator
+import re
 from typing import Annotated, Any, Optional, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -77,6 +79,30 @@ def _rejected_before(previous: ContractAnalysis, category: str) -> list[Rejected
     return [r for r in previous.rejected if r.category == category]
 
 
+_FAILED_RANGE = re.compile(r": clauses (C[0-9]+(?:\.[0-9]+)*(?:-p[0-9]+)?)-(C\S+) could not")
+
+
+def _failed_runs(previous: ContractAnalysis, step: str, clauses: list[Clause]) -> list[list[Clause]]:
+    """The clauses the previous run could not analyse, as runs of neighbours (so a new error's
+    "first-last" range never spans clauses that succeeded). All clauses if that can't be told."""
+    position = {c.clause_id: i for i, c in enumerate(clauses)}
+    failed: set[int] = set()
+    for error in previous.errors:
+        if not error.startswith(f"{step}:"):
+            continue
+        match = _FAILED_RANGE.search(error)
+        if not match or match[1] not in position or match[2] not in position:
+            return [clauses]
+        failed.update(range(position[match[1]], position[match[2]] + 1))
+
+    runs: list[list[Clause]] = []
+    for index in sorted(failed):
+        if index - 1 not in failed:
+            runs.append([])
+        runs[-1].append(clauses[index])
+    return runs
+
+
 def build_pipeline(
     reviewers: dict[str, Reviewer],
     classifier: Any = None,
@@ -116,12 +142,24 @@ def build_pipeline(
                     REVIEW_KEYS[category]: getattr(previous, REVIEW_KEYS[category]),
                     "rejected": _rejected_before(previous, category),
                 }
-            findings, errors = reviewers[category].review(
-                clauses, profile=profile_to_text(state.get("profile"))
-            )
-            if previous and errors and not findings:
-                findings = getattr(previous, REVIEW_KEYS[category])
-            return {REVIEW_KEYS[category]: findings, "errors": errors}
+            profile = profile_to_text(state.get("profile"))
+            if previous is None:
+                findings, errors = reviewers[category].review(clauses, profile=profile)
+                return {REVIEW_KEYS[category]: findings, "errors": errors}
+
+            # Retry: keep everything already found and review only the clauses that failed
+            findings = list(getattr(previous, REVIEW_KEYS[category]))
+            seen = {(f.clause_id, f.excerpt) for f in findings}
+            errors: list[str] = []
+            for run in _failed_runs(previous, category, clauses):
+                found, run_errors = reviewers[category].review(run, profile=profile)
+                errors.extend(run_errors)
+                findings.extend(f for f in found if (f.clause_id, f.excerpt) not in seen)
+            return {
+                REVIEW_KEYS[category]: findings,
+                "rejected": _rejected_before(previous, category),
+                "errors": errors,
+            }
 
         return node
 

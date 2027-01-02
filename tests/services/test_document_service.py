@@ -2,6 +2,7 @@ import io
 from unittest.mock import MagicMock, patch
 
 import pytest
+from openpyxl import Workbook
 
 from apps.api.services import document_service as ds
 
@@ -46,3 +47,25 @@ def test_empty_document_is_rejected_and_not_stored():
         with pytest.raises(ValueError, match="No text"):
             ds.DocumentService.process_document(make_upload("scan.pdf"))
     save_document.assert_not_called()
+
+
+@pytest.mark.parametrize("extension", ["pdf", "docx", "xlsx"])
+def test_a_corrupt_file_gets_a_clear_message(extension, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    upload = make_upload(f"bad.{extension}", b"not a real file")
+
+    with pytest.raises(ValueError, match="could not be read"):
+        ds.DocumentService.process_document(upload)
+
+    assert not list((tmp_path / "data" / "uploads").iterdir())
+
+
+def test_a_renamed_file_does_not_leak_the_server_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    book = io.BytesIO()
+    Workbook().save(book)
+
+    with pytest.raises(ValueError, match="could not be read") as caught:
+        ds.DocumentService.process_document(make_upload("renamed.docx", book.getvalue()))
+
+    assert "uploads" not in str(caught.value)

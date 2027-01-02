@@ -8,7 +8,7 @@ questions with cited clauses, and produce a redlined Word file.
 - **API:** FastAPI (`apps/api`), Pydantic v2, settings from `.env` via `apps/api/core/config.py`
 - **LLM:** Groq `openai/gpt-oss-120b` (configurable with `LLM_MODEL`) through `langchain-groq`
 - **Clauses:** `ai/chunking/clause_extractor.py` splits contracts deterministically. There are no embeddings or vector store:
-  contracts are small enough for the model to pick clauses from a one-line outline
+  contracts are small enough for the model to read them a batch of clauses at a time
 - **UI:** Streamlit (`apps/ui`), which calls the API at `http://localhost:8000/api/v1`
 - **Package manager:** `uv` (Python ≥ 3.10)
 
@@ -29,7 +29,7 @@ POST /documents/upload → DocumentService → loader (pdf/docx/xlsx; scanned PD
                        → metadata_store.save_document (full text, data/processed/<id>.json)
 POST /analysis/documents/{id}/jobs → background job (services/jobs.py); poll GET /jobs/{job_id} for
                        progress, then GET /analysis/documents/{id} for the saved result
-                       ?retry_failed=true reruns only the steps the saved review reports errors for
+                       ?retry_failed=true reruns only the steps (for clause reviews, only the clauses) that reported errors
 POST /analysis/documents/{id} → (same work, blocking) ContractReviewService → LangGraph pipeline (ai/pipeline/graph.py):
                        extract_clauses → classify (type, parties, governing law)
                        → risk | obligation | compliance review (parallel, every clause, Pydantic output)
@@ -41,7 +41,7 @@ POST /redlines/documents/{id} → (blocking) RedlineService: latest saved review
 GET /playbook → the built-in default; POST /playbook/validate → check a user's own (nothing stored).
                        Users' playbooks live in their browser and are sent with the review job
 DELETE /documents/{id} → remove the upload and everything made from it
-POST /analysis/documents/{id}/questions → QuestionService → QuestionAnswerer: pick clauses from outline
+POST /analysis/documents/{id}/questions → QuestionService → QuestionAnswerer: pick clauses, a batch at a time
                        (long contracts) → answer with citations → verify quotes → status answered/not_in_contract/unverified
 ```
 

@@ -17,7 +17,9 @@ from apps.api.ai.pipeline.contract_steps import (
 )
 from apps.api.models.analysis import (
     Clause,
+    ClauseCoverage,
     ContractProfile,
+    CoveredClause,
     ExecutiveSummary,
     MissingClause,
     MissingClauses,
@@ -217,7 +219,7 @@ def test_missing_detector_filters_model_output():
     assert [r.excerpt for r in rejected] == ["Termination"]
     assert errors == []
     prompt = llm.with_structured_output.return_value.invoke.call_args.args[0]
-    assert "[C1] 1. Fees :: Pay." in prompt
+    assert "[C1] 1. Fees\nPay." in prompt  # a short contract is read in full
 
 
 def test_summarizer_prompt_contains_findings_and_profile():
@@ -255,3 +257,49 @@ def test_missing_clause_prompt_includes_the_checklist():
 
     prompt = MISSING_CLAUSES_PROMPT.format(profile="p", clauses="c", checklist="- Warranties")
     assert "<checklist>\n- Warranties\n</checklist>" in prompt
+
+
+def long_contract() -> list[Clause]:
+    return [
+        Clause(clause_id="C1", heading="1. General", text="x " * 2500),
+        Clause(clause_id="C2", heading="2. Other", text="y " * 2500 + "Liability is capped."),
+    ]
+
+
+def coverage_llm(*results):
+    llm = MagicMock()
+    llm.with_structured_output.return_value.invoke.side_effect = [
+        MissingClauses(items=[missing("Limitation of Liability"), missing("Force Majeure")]),
+        *results,
+    ]
+    return llm
+
+
+def detect_long(llm):
+    detector = MissingClauseDetector("missing_clauses", "{profile}\n{clauses}", MissingClauses, llm)
+    return detector.detect(long_contract(), "Unknown")
+
+
+def test_long_contract_gaps_are_checked_against_the_full_text():
+    covered = CoveredClause(clause_name="Limitation of Liability", clause_id="C2")
+    llm = coverage_llm(ClauseCoverage(), ClauseCoverage(items=[covered]))
+
+    items, rejected, errors = detect_long(llm)
+
+    assert [i.clause_name for i in items] == ["Force Majeure"]
+    assert [(r.excerpt, r.clause_id) for r in rejected] == [("Limitation of Liability", "C2")]
+    assert errors == []
+    last_prompt = llm.with_structured_output.return_value.invoke.call_args.args[0]
+    assert "Liability is capped." in last_prompt
+
+
+def test_failed_full_text_check_is_reported(monkeypatch):
+    monkeypatch.setattr(contract_steps, "invoke_with_retry", lambda llm, prompt: llm.invoke(prompt))
+    llm = coverage_llm(ClauseCoverage(), RuntimeError("boom"))
+
+    items, _, errors = detect_long(llm)
+
+    assert items == []  # unchecked gaps are not reported
+    assert errors == [
+        "missing_clauses: step failed (RuntimeError) while checking clauses C2-C2"
+    ]

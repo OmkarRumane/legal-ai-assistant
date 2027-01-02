@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from apps.api.ai.chunking.clause_extractor import extract_clauses
 from apps.api.db import metadata_store
 from apps.api.db.metadata_store import save_document
 from apps.api.services import contract_review_service as crs
@@ -66,7 +67,8 @@ def test_retry_passes_the_saved_review_to_the_pipeline(sample_contract, tmp_path
     doc_id = str(uuid.uuid4())
     save_document(doc_id, {"filename": "msa.docx"}, sample_contract)
     pipeline = MagicMock()
-    pipeline.stream.return_value = [("values", {"clauses": []})]
+    clauses = extract_clauses(sample_contract)
+    pipeline.stream.return_value = [("values", {"clauses": clauses})]
     service = crs.ContractReviewService(pipeline)
 
     first = service.review_document(doc_id, retry_failed=True)
@@ -93,3 +95,19 @@ def test_failed_rerun_keeps_the_earlier_results(sample_contract, tmp_path, monke
     with pytest.raises(crs.ReviewFailedError):
         service.review_document(doc_id)
     assert "Force Majeure" in metadata_store.load_analysis(doc_id)
+
+
+def test_retry_ignores_a_review_whose_clauses_were_split_differently(
+    sample_contract, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(metadata_store, "PROCESSED_DIR", str(tmp_path))
+    doc_id = str(uuid.uuid4())
+    save_document(doc_id, {"filename": "msa.docx"}, sample_contract)
+    pipeline = MagicMock()
+    pipeline.stream.return_value = [("values", {"clauses": extract_clauses(sample_contract)[:-1]})]
+    service = crs.ContractReviewService(pipeline)
+
+    service.review_document(doc_id)
+    service.review_document(doc_id, retry_failed=True)
+
+    assert "previous" not in pipeline.stream.call_args.args[0]
